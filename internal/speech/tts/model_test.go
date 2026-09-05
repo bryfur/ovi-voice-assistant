@@ -40,15 +40,21 @@ func TestKokoroRealSynthesis(t *testing.T) {
 	}
 }
 
-// Time-to-first-audio and real-time factor; OVI_TEST_MODELS=1 (Kokoro),
-// OVI_TEST_PIPER=1 (Piper, downloads ~70 MB).
+// Time-to-first-audio and real-time factor for every engine; OVI_TEST_MODELS=1
+// (Kokoro ~350 MB, Supertonic ~130 MB, Pocket ~100 MB), OVI_TEST_PIPER=1
+// (Piper, ~70 MB).
 func TestLatency(t *testing.T) {
 	for _, m := range []struct{ provider, voice, gate string }{
 		{"kokoro", "af_heart", "OVI_TEST_MODELS"}, {"piper", "en_US-lessac-medium", "OVI_TEST_PIPER"},
+		{"supertonic", "", "OVI_TEST_MODELS"}, {"pocket", "bria", "OVI_TEST_MODELS"},
 	} {
 		t.Run(m.provider, func(t *testing.T) {
+			start := time.Now()
 			s := realSynth(t, m.provider, m.voice, m.gate)
-			s.Synthesize("Warm up.", func([]byte) error { return nil })
+			t.Logf("loaded in %v", time.Since(start).Round(time.Millisecond))
+			if err := s.Synthesize("Warm up.", func([]byte) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
 			for _, text := range []string{
 				"Sure.",
 				"The weather today is sunny with a high of seventy two degrees.",
@@ -68,6 +74,9 @@ func TestLatency(t *testing.T) {
 				audio := time.Duration(float64(bytes) / 2 / 24000 * float64(time.Second))
 				t.Logf("%-3d words: first audio after %v, total %v, audio %v, RTF %.2f", len(strings.Fields(text)),
 					first.Round(time.Millisecond), total.Round(time.Millisecond), audio.Round(time.Millisecond), total.Seconds()/audio.Seconds())
+				if bytes == 0 {
+					t.Fatal("no audio")
+				}
 			}
 		})
 	}

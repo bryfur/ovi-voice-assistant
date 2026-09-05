@@ -20,7 +20,7 @@ ESPHome Device (speaker)   ◄── encoded audio ◄────────�
 
 - **STT**: [Nemotron Speech 600M](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b) streaming (default) or Whisper, both local via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Silero VAD decides when you stopped talking.
 - **Agent**: the official OpenAI Go SDK against any OpenAI-compatible endpoint (OpenAI, ollama, vLLM, LM Studio, …). Supports MCP tools and sub-agents.
-- **TTS**: [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) 82M (default) or [Piper](https://github.com/rhasspy/piper) voices, local via sherpa-onnx.
+- **TTS**: [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) 82M (default), [Supertonic 3](https://github.com/supertone-inc/supertonic) (31 languages), [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (clones a voice from a few seconds of audio; its ONNX export is licensed for non-commercial use) or [Piper](https://github.com/rhasspy/piper) voices, all local via sherpa-onnx.
 - **Transport**: WiFi (plain TCP) or BLE (GATT). Audio codecs: PCM, LC3, Opus.
 - **Music**: YouTube Music, plus Spotify and Apple Music through a browser window. Plays at 48 kHz stereo (LC3 at 64 kbps per channel, Opus at 128 kbps) while voice stays at 24 kHz mono. Multi-room synchronized playback; music pauses for a wake word and resumes when the answer is done.
 - **Automations**: Cron-based proactive announcements.
@@ -42,7 +42,7 @@ ESPHome Device (speaker)   ◄── encoded audio ◄────────�
 - An ESPHome-compatible device (see above) and an OpenAI-compatible LLM endpoint
 - [ESPHome](https://esphome.io) only if you flash firmware with `ovi --flash`
 
-sherpa-onnx ships prebuilt as part of the Go module (the only native library at run time); speech models download into `~/.cache/ovi/models` on first use (Nemotron ~460 MB, Kokoro ~350 MB, Piper voices ~70 MB).
+sherpa-onnx ships prebuilt as part of the Go module (the only native library at run time); speech models download into `~/.cache/ovi/models` on first use (Nemotron ~460 MB, Kokoro ~350 MB, Supertonic ~130 MB, Pocket ~100 MB, Piper voices ~70 MB).
 
 ## Quick start
 
@@ -91,8 +91,8 @@ stt:
   silence: 0.75              # seconds of silence that end your turn; lower = snappier, higher = tolerates pauses
 
 tts:
-  provider: kokoro           # kokoro | piper
-  model: af_heart            # kokoro voice, or a piper voice like en_US-lessac-medium
+  provider: kokoro           # kokoro | supertonic | pocket | piper
+  model: af_heart            # kokoro voice; pocket: bria, loona or a wav file to clone; piper: en_US-lessac-medium
   speed: 1.0
 
 devices: voice-pe-XXXX.local
@@ -147,7 +147,16 @@ writes an `api_encryption_key` to `esphome/secrets.yaml`. The device YAMLs use i
 
 Everything streams: mic audio is decoded while you talk, the transcript is ready as soon as the VAD closes your turn, LLM tokens are spoken chunk by chunk, and encoded audio is paced to the device 300 ms ahead of playback. After you stop talking the fixed costs are the `stt.silence` window, the LLM's first tokens, and synthesis of the first chunk. Thinking models spend their whole reasoning phase before the first spoken word; set `llm.reasoning: false` to ask them not to (sent as `reasoning_effort: none`, plus `enable_thinking: false` / `think: false` for local servers; some LM Studio builds only honour the per-model UI toggle). The first chunk ends at the first clause boundary so speech starts before the model finishes its first sentence.
 
-Measured with the process pinned to four 3.7 GHz cores of a Core Ultra 9 388H (a sandboxed dev shell; the full chip will be faster), synthesis of a 12-word sentence: Kokoro fp32 0.5 s, Piper medium 0.1 s. The Kokoro int8 pack was three times slower than fp32 on that CPU and is not used. Pick Piper when latency matters more than voice quality. Re-measure on your own hardware with `OVI_TEST_MODELS=1 go test ./internal/speech/tts/ -run Latency -v` (and `OVI_TEST_PIPER=1` for Piper).
+Time to first audio, measured with the process pinned to four 3.7 GHz cores of a Core Ultra 9 388H (a sandboxed dev shell; the full chip is faster, ARM boards slower):
+
+| Engine | 1 word | 12 words | 31 words | Notes |
+|---|---|---|---|---|
+| Kokoro fp32 | 0.21 s | 0.62 s | 1.35 s | default; the int8 pack is three times slower on x86 |
+| Pocket TTS int8 | 0.49 s | 1.0 s | 1.5 s | streams within a sentence; voice cloning |
+| Supertonic 3 int8 | 0.69 s | 1.1 s | 2.1 s | sherpa ships it only as int8, well below its published fp32 speed |
+| Piper medium | | 0.1 s | | fastest, least natural |
+
+Re-measure on your own hardware with `OVI_TEST_MODELS=1 go test ./internal/speech/tts/ -run Latency -v` (and `OVI_TEST_PIPER=1` for Piper).
 
 ## Device features
 
@@ -162,7 +171,7 @@ Measured with the process pinned to four 3.7 GHz cores of a Core Ultra 9 388H (a
 ```bash
 go build ./... && go vet ./... && gofmt -l internal cmd     # lint
 go test ./...                                                # unit tests, no network or models
-OVI_TEST_MODELS=1 go test ./internal/speech/... -run Real       # real Kokoro + Silero (downloads)
+OVI_TEST_MODELS=1 go test ./internal/speech/... -run 'Real|Latency' # real Kokoro, Supertonic, Pocket, Silero (~600 MB)
 OVI_TEST_NEMOTRON=1 go test ./internal/speech/stt/ -run Nemotron # real Nemotron (460 MB download)
 ```
 

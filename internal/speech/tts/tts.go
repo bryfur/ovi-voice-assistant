@@ -1,8 +1,10 @@
-// Package tts turns text into speech on sherpa-onnx (Kokoro, Piper) and
-// streams a model's reply into audio sentence by sentence.
+// Package tts turns text into speech on sherpa-onnx (Kokoro, Piper,
+// Supertonic, Pocket TTS) and streams a model's reply into audio sentence
+// by sentence.
 package tts
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -28,9 +30,13 @@ type Synthesizer interface {
 }
 
 const (
-	kokoroPack   = "kokoro-multi-lang-v1_0" // fp32: the int8 pack is ~3x slower on x86
-	defaultVoice = "af_heart"
-	defaultPiper = "en_US-lessac-medium"
+	kokoroPack     = "kokoro-multi-lang-v1_0" // fp32: the int8 pack is ~3x slower on x86
+	supertonicPack = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11"
+	pocketPack     = "sherpa-onnx-pocket-tts-int8-2026-01-26"
+
+	defaultVoice       = "af_heart"
+	defaultPiper       = "en_US-lessac-medium"
+	defaultPocketVoice = "bria"
 )
 
 // kokoroVoices maps Kokoro v1.0 voice names to speaker ids in voices.bin.
@@ -64,17 +70,18 @@ func KokoroVoices() []string {
 // model's native rate).
 func New(cfg config.TTSConfig, rate int) (Synthesizer, error) {
 	switch cfg.Provider {
-	case "kokoro", "piper":
+	case "kokoro", "piper", "supertonic", "pocket":
 		return &synth{cfg: cfg, rate: rate}, nil
 	}
 	return nil, fmt.Errorf("unknown TTS provider %q", cfg.Provider)
 }
 
-// synth is Kokoro or Piper through sherpa-onnx's offline TTS.
+// synth is any of the engines through sherpa-onnx's offline TTS.
 type synth struct {
 	cfg  config.TTSConfig
 	rate int
-	sid  int // speaker id
+	sid  int          // speaker id, for multi-voice models
+	ref  *sherpa.Wave // reference recording, for voice-cloning models
 
 	mu  sync.Mutex
 	tts *sherpa.OfflineTts
@@ -85,10 +92,15 @@ func (s *synth) SampleRate() int { return s.rate }
 func (s *synth) Load() error {
 	mc := sherpa.OfflineTtsModelConfig{NumThreads: min(runtime.NumCPU(), 8), Provider: "cpu"}
 	var err error
-	if s.cfg.Provider == "kokoro" {
+	switch s.cfg.Provider {
+	case "kokoro":
 		mc.Kokoro, err = s.kokoro()
-	} else {
+	case "piper":
 		mc.Vits, err = s.piper()
+	case "supertonic":
+		mc.Supertonic, err = s.supertonic()
+	case "pocket":
+		mc.Pocket, err = s.pocket()
 	}
 	if err != nil {
 		return err
@@ -160,19 +172,71 @@ func (s *synth) piper() (c sherpa.OfflineTtsVitsModelConfig, err error) {
 	}, nil
 }
 
+// supertonic loads Supertonic 3 with its built-in voice, or the voice
+// style file named by the config.
+func (s *synth) supertonic() (c sherpa.OfflineTtsSupertonicModelConfig, err error) {
+	dir, err := models.Ensure(models.TTS, supertonicPack)
+	if err != nil {
+		return c, err
+	}
+	voice := filepath.Join(dir, "voice.bin")
+	if s.cfg.Model != "" {
+		voice = config.ExpandUser(s.cfg.Model)
+	}
+	return sherpa.OfflineTtsSupertonicModelConfig{
+		DurationPredictor: filepath.Join(dir, "duration_predictor.int8.onnx"),
+		TextEncoder:       filepath.Join(dir, "text_encoder.int8.onnx"),
+		VectorEstimator:   filepath.Join(dir, "vector_estimator.int8.onnx"),
+		Vocoder:           filepath.Join(dir, "vocoder.int8.onnx"),
+		TtsJson:           filepath.Join(dir, "tts.json"),
+		UnicodeIndexer:    filepath.Join(dir, "unicode_indexer.bin"),
+		VoiceStyle:        voice,
+	}, nil
+}
+
+// pocket loads Kyutai Pocket TTS, which clones its voice from a few seconds
+// of speech: one of the pack's sample voices by name, or any wav file.
+func (s *synth) pocket() (c sherpa.OfflineTtsPocketModelConfig, err error) {
+	dir, err := models.Ensure(models.TTS, pocketPack)
+	if err != nil {
+		return c, err
+	}
+	voice := cmp.Or(s.cfg.Model, defaultPocketVoice)
+	path := config.ExpandUser(voice)
+	if !strings.ContainsAny(voice, `/\`) && !strings.HasSuffix(voice, ".wav") {
+		path = filepath.Join(dir, "test_wavs", voice+".wav")
+	}
+	if s.ref = sherpa.ReadWave(path); s.ref == nil {
+		return c, fmt.Errorf("cannot read reference voice %s", path)
+	}
+	return sherpa.OfflineTtsPocketModelConfig{
+		LmFlow:                      filepath.Join(dir, "lm_flow.int8.onnx"),
+		LmMain:                      filepath.Join(dir, "lm_main.int8.onnx"),
+		Encoder:                     filepath.Join(dir, "encoder.onnx"),
+		Decoder:                     filepath.Join(dir, "decoder.int8.onnx"),
+		TextConditioner:             filepath.Join(dir, "text_conditioner.onnx"),
+		VocabJson:                   filepath.Join(dir, "vocab.json"),
+		TokenScoresJson:             filepath.Join(dir, "token_scores.json"),
+		VoiceEmbeddingCacheCapacity: 4,
+	}, nil
+}
+
 func (s *synth) Synthesize(text string, emit func([]byte) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tts == nil {
 		return fmt.Errorf("TTS not loaded")
 	}
-	speed := float32(1)
+	gen := sherpa.GenerationConfig{Sid: s.sid, Speed: 1}
 	if s.cfg.Speed > 0 {
-		speed = float32(s.cfg.Speed)
+		gen.Speed = float32(s.cfg.Speed)
+	}
+	if s.ref != nil {
+		gen.ReferenceAudio, gen.ReferenceSampleRate = s.ref.Samples, s.ref.SampleRate
 	}
 	native := s.tts.SampleRate()
 	var err error
-	s.tts.GenerateWithCallback(text, s.sid, speed, func(samples []float32) bool {
+	s.tts.GenerateWithConfig(text, &gen, func(samples []float32, _ float32) bool {
 		if len(samples) > 0 {
 			err = emit(pcm(resample(samples, native, s.rate)))
 		}

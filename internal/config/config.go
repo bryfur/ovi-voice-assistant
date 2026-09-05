@@ -96,8 +96,8 @@ type STTConfig struct {
 
 // TTSConfig configures text-to-speech.
 type TTSConfig struct {
-	Provider string  `yaml:"provider"` // kokoro | piper
-	Model    string  `yaml:"model"`    // kokoro voice (af_heart) or piper voice (en_US-lessac-medium)
+	Provider string  `yaml:"provider"` // kokoro | piper | supertonic | pocket
+	Model    string  `yaml:"model"`    // the voice: kokoro name (af_heart), piper voice (en_US-lessac-medium), pocket sample or wav path (bria), supertonic style file
 	Speed    float64 `yaml:"speed"`    // 1.0 = normal
 }
 

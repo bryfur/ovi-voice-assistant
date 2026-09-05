@@ -96,7 +96,7 @@ func TestStreamErrors(t *testing.T) {
 }
 
 func TestNewProvidersAndVoices(t *testing.T) {
-	for _, p := range []string{"kokoro", "piper"} {
+	for _, p := range []string{"kokoro", "piper", "supertonic", "pocket"} {
 		if _, err := New(config.TTSConfig{Provider: p}, 16000); err != nil {
 			t.Fatal(err)
 		}

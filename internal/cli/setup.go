@@ -14,7 +14,7 @@ import (
 
 var (
 	sttProviders    = []string{"nemotron", "whisper"}
-	ttsProviders    = []string{"kokoro", "piper"}
+	ttsProviders    = []string{"kokoro", "supertonic", "pocket", "piper"}
 	nemotronOptions = []Option{
 		{"560ms", "balanced latency (recommended)"},
 		{"160ms", "lowest latency, slightly less accurate"},
@@ -147,11 +147,15 @@ func Setup(c *Console, configPath string) (map[string]any, error) {
 
 	c.Println()
 	c.Rule("Text-to-Speech")
-	c.Print("  Kokoro — fast, high-quality local TTS.\n  Piper — lighter-weight, lower quality.\n\n")
+	c.Print("  Kokoro — natural voices, many languages.\n  Supertonic — fastest, 31 languages.\n" +
+		"  Pocket — clones any voice from a short recording (non-commercial model).\n  Piper — lightest, lower quality.\n\n")
 	speech := map[string]any{"provider": c.Choice("  Provider", ttsProviders, get(existing, "kokoro", "tts", "provider"))}
-	if speech["provider"] == "kokoro" {
+	switch speech["provider"] {
+	case "kokoro":
 		speech["model"] = c.Pick("Kokoro voice:", kokoroVoiceOptions(), get(existing, "af_heart", "tts", "model"))
-	} else {
+	case "pocket":
+		speech["model"] = c.Prompt("  Reference voice (bria, loona, or path to a wav)", get(existing, "bria", "tts", "model"), true)
+	case "piper":
 		speech["model"] = c.Prompt("  Piper voice model", get(existing, "en_US-lessac-medium", "tts", "model"), true)
 	}
 	cfg["tts"] = speech
