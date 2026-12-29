@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -42,12 +43,30 @@ func TestPlayThroughStubTools(t *testing.T) {
 		os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 		return path
 	}
-	y := youtube{stub("yt-dlp", "echo http://audio"), stub("ffmpeg", "head -c 3850 /dev/zero")}
+	y := &youtube{ytdlp: stub("yt-dlp", "echo 0; echo http://audio"), ffmpeg: stub("ffmpeg", "head -c 3850 /dev/zero")}
 	s := &sink{}
 
 	err := y.Play(context.Background(), Track{ID: "x"}, s)
 
 	if _, n := s.got(); err != nil || n != 3850 {
 		t.Fatalf("err=%v bytes=%d", err, n)
+	}
+}
+
+func TestPlayReportsAnUnplayableTrack(t *testing.T) {
+	dir := t.TempDir()
+	stub := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	y := &youtube{ytdlp: stub("yt-dlp", "echo 0; echo http://audio"), ffmpeg: stub("ffmpeg", "echo 403 Forbidden >&2; exit 1")}
+
+	err := y.Play(context.Background(), Track{ID: "x"}, &sink{})
+
+	if err == nil || !strings.Contains(err.Error(), "403 Forbidden") {
+		t.Fatalf("err = %v", err)
 	}
 }

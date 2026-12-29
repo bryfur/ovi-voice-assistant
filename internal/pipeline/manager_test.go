@@ -70,7 +70,7 @@ func TestHighestScoreWinsArbitration(t *testing.T) {
 		return transports[0].has(device.EventWakeAbort) && transports[2].has(device.EventWakeAbort)
 	})
 
-	runs, _, _ := v.count()
+	runs, _ := v.count()
 	if pending != 3 || runs != 1 || transports[1].has(device.EventWakeAbort) || !m.Connections[1].Busy() {
 		t.Fatalf("pending=%d runs=%d", pending, runs)
 	}

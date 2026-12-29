@@ -11,9 +11,9 @@ func TestTimersSetCancelAndReplace(t *testing.T) {
 	e.SetTimer(time.Minute, "pasta")
 	e.SetTimer(100*time.Second, "a")
 	e.SetTimer(5*time.Second, "a") // replaces
-	left := e.Timers()
+	left := e.Timers()             // the next one first
 
-	if len(left) != 2 || left["pasta"] < 58*time.Second || left["pasta"] > time.Minute || left["a"] > 5*time.Second {
+	if len(left) != 2 || left[1].Left() < 58*time.Second || left[1].Label != "pasta" || left[0].Label != "a" || left[0].Left() > 5*time.Second {
 		t.Fatalf("timers = %v", left)
 	}
 	if !e.CancelTimer("pasta") || e.CancelTimer("pasta") || !e.CancelTimer("a") || len(e.Timers()) != 0 {
@@ -34,5 +34,26 @@ func TestTimerAnnouncesWhenDone(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timer did not fire")
+	}
+}
+
+func TestTimerRingsUntilSilencedAndCanBeExtended(t *testing.T) {
+	rang := make(chan Timer, 2)
+	e := &Env{Ring: func(t Timer) { rang <- t }}
+
+	e.SetTimer(5*time.Millisecond, "egg")
+	first := <-rang
+	ringing := e.Timers()
+	extended := e.ExtendTimer("egg", time.Minute)
+	after := e.Timers()
+
+	if first.Label != "egg" || len(ringing) != 1 || !ringing[0].Ringing {
+		t.Fatalf("rang %+v, timers %+v", first, ringing)
+	}
+	if !extended || len(after) != 1 || after[0].Ringing || after[0].Left() < 50*time.Second {
+		t.Fatalf("after one more minute: %+v", after)
+	}
+	if e.Silence() || !e.CancelTimer("egg") {
+		t.Fatal("nothing should ring any more")
 	}
 }

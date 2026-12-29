@@ -56,7 +56,7 @@ func TestSileroRealEndOfSpeech(t *testing.T) {
 	defer v.Close()
 	speech := 0
 
-	seg, err := listen(context.Background(), micWith(voice(1.5), 60), v, func() { speech++ }, nil)
+	seg, err := listen(context.Background(), micWith(voice(1.5), 60), v, func() { speech++ }, nil, nil)
 
 	t.Logf("segment=%.2fs speech events=%d", float64(len(seg))/SampleRate, speech)
 	if err != nil || speech != 1 || len(seg) < SampleRate/2 {
@@ -78,7 +78,7 @@ func TestNemotronRealLoadAndListen(t *testing.T) {
 	t.Logf("loaded in %v", time.Since(start))
 
 	start = time.Now()
-	text, err := s.Listen(context.Background(), micWith(voice(1.5), 60), nil)
+	text, err := s.Listen(context.Background(), micWith(voice(1.5), 60), nil, nil)
 
 	t.Logf("transcript=%q in %v", text, time.Since(start))
 	if err != nil {

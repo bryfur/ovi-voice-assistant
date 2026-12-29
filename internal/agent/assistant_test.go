@@ -29,26 +29,31 @@ func newAssistant(t *testing.T, f *fakeOpenAI, mutate func(*config.LLMConfig)) *
 }
 
 func TestRunStreamsTokensAndKeepsHistory(t *testing.T) {
-	f := newFakeOpenAI(t, turn{text: "Hello there"}, turn{text: "Again"}, turn{text: "Fresh"})
+	f := newFakeOpenAI(t, turn{text: "Hello there"}, turn{text: "Again"}, turn{text: "Other"}, turn{text: "Fresh"})
 	a := newAssistant(t, f, nil)
 	var tokens []string
+	kitchen, bedroom := &Env{}, &Env{}
 
-	err := a.Run(ctx, "hi", nil, func(s string) { tokens = append(tokens, s) })
-	a.Ask(ctx, "again", nil)
-	a.Reset()
-	a.Ask(ctx, "fresh", nil)
+	err := a.Run(ctx, "hi", kitchen, func(s string) { tokens = append(tokens, s) })
+	a.Ask(ctx, "again", kitchen)
+	a.Ask(ctx, "other", bedroom)
+	kitchen.Forget()
+	a.Ask(ctx, "fresh", kitchen)
 
 	if err != nil || strings.Join(tokens, "") != "Hello there" {
 		t.Fatalf("tokens=%v err=%v", tokens, err)
 	}
 	first := f.Reqs[0]
-	if !first.Stream || first.role(0) != "system" || first.content(0) != config.DefaultInstructions || first.content(1) != "hi" || len(first.Tools) != 19 {
+	if !first.Stream || first.role(0) != "system" || !strings.HasPrefix(first.content(0), config.DefaultInstructions) || !strings.HasPrefix(first.content(1), "hi\n[") || len(first.Tools) != 34 {
 		t.Fatalf("first request = %+v", first)
 	}
-	if second := f.Reqs[1]; len(second.Messages) != 4 || second.content(2) != "Hello there" || second.content(3) != "again" {
+	if second := f.Reqs[1]; len(second.Messages) != 2 || !strings.Contains(second.content(1), "They: hi\nYou: Hello there\n") || !strings.Contains(second.content(1), "\n\nagain\n[") {
 		t.Fatalf("history not kept: %+v", second.Messages)
 	}
-	if third := f.Reqs[2]; len(third.Messages) != 2 || third.content(1) != "fresh" {
+	if other := f.Reqs[2]; len(other.Messages) != 2 || !strings.HasPrefix(other.content(1), "other\n[") {
+		t.Fatalf("history leaked between devices: %+v", other.Messages)
+	}
+	if third := f.Reqs[3]; len(third.Messages) != 2 || !strings.HasPrefix(third.content(1), "fresh\n[") {
 		t.Fatalf("history not reset: %+v", third.Messages)
 	}
 }

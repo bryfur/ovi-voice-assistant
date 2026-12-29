@@ -7,7 +7,7 @@ import (
 )
 
 func TestEventNames(t *testing.T) {
-	if EventWakeWord != 0x01 || EventSyncPlay != 0x0B || EventTTSStart.String() != "TTS_START" {
+	if EventWakeWord != 0x01 || EventSyncPlay != 0x0B || EventStop != 0x0C || EventStop.String() != "STOP" || EventTTSStart.String() != "TTS_START" {
 		t.Fatal("event values or names changed")
 	}
 	if Event(0x7F).String() != "EVENT_0x7F" || Event(0x20).valid() || !EventMicConfig.valid() {

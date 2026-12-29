@@ -144,3 +144,38 @@ func TestSendEventHonoursContext(t *testing.T) {
 		t.Fatal("expected context error")
 	}
 }
+
+func TestOnlyEventsThatEndPlaybackWaitForIt(t *testing.T) {
+	s, _ := newSpeaker(t)
+	now := time.Unix(0, 0)
+	s.now = func() time.Time { return now }
+	var slept time.Duration
+	s.sleep = func(_ context.Context, d time.Duration) { slept += d }
+	s.SendAudio(ctx, make([]byte, 640*5)) // 100 ms, within the lead
+
+	s.SendEvent(ctx, EventVADStart, nil)
+	midway := slept
+	s.SendEvent(ctx, EventTTSEnd, nil)
+
+	if midway != 0 || slept != 100*time.Millisecond {
+		t.Fatalf("slept %v before TTS_END, %v in all", midway, slept)
+	}
+}
+
+func TestNothingPlaysAfterItIsCancelled(t *testing.T) {
+	for range 200 {
+		tr := &mockTransport{}
+		c, _ := codec.New("pcm", 16000, 1, 0)
+		s := NewSpeaker(tr, c)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s.Reset()
+
+		if err := s.SendAudio(ctx, make([]byte, 20*c.Format().PCMBytes())); err == nil {
+			t.Fatal("it was accepted")
+		}
+		if s.jobs != nil {
+			t.Fatal("a new queue was started")
+		}
+	}
+}

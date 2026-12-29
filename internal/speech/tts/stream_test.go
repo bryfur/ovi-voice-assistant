@@ -37,6 +37,7 @@ func TestSplit(t *testing.T) {
 	}{
 		{"boundaries", "Hello there, how are you today?|I am doing fine.|Thanks!", []string{"Hello there, how ", "are you today? I am ", "doing fine. Thanks!"}},
 		{"first clause", "The weather is sunny today,|with a high of seventy, and rain later.|Bring a coat, please.", []string{"The weather is sunny today, ", "with a high of seventy, and ", "rain later. Bring a coat, please."}},
+		{"time and decimals", "It is currently 12:27 PM.|That is about 3.14 hours.", []string{"It is currently 12:", "27 PM. That is about 3.", "14 hours."}},
 		{"listen", "Do you want more details?", []string{"Do you want more details? [LISTEN]"}},
 		{"short", "Dr. Smith is here now.", []string{"Dr. Smith is here now."}},
 		{"remainder", "no punctuation at all", []string{"no punctuation at all"}},

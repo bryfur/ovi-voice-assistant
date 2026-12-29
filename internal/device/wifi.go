@@ -1,6 +1,7 @@
 package device
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -12,6 +13,10 @@ import (
 	"sync"
 	"time"
 )
+
+// maxFrame is the largest frame body (type byte included) that fits the
+// firmware's receive buffer.
+const maxFrame = 4094
 
 // WiFi speaks the length-prefixed TCP protocol: the device listens on port
 // 6055 and Ovi connects as the client. Every frame is [2B LE length][type
@@ -31,7 +36,7 @@ type WiFi struct {
 
 // NewWiFi addresses a device by host and port (0 = 6055).
 func NewWiFi(host string, port int) *WiFi {
-	return &WiFi{addr: net.JoinHostPort(host, strconv.Itoa(max(port, 6055))), retry: 3 * time.Second}
+	return &WiFi{addr: net.JoinHostPort(host, strconv.Itoa(cmp.Or(port, 6055))), retry: 3 * time.Second}
 }
 
 func (t *WiFi) String() string { return t.addr }
@@ -40,8 +45,10 @@ func (t *WiFi) Connect(h Handler) error {
 	t.mu.Lock()
 	t.h, t.closing = h, false
 	t.ctx, t.cancel = context.WithCancel(context.Background())
+	ctx := t.ctx
 	t.mu.Unlock()
-	return t.dial()
+	connect(ctx, t.addr, t.retry, t.dial, h)
+	return nil
 }
 
 func (t *WiFi) Disconnect() error {
@@ -62,7 +69,7 @@ func (t *WiFi) SendEvent(e Event, payload []byte) error { return t.send(byte(e),
 func (t *WiFi) SendAudio(frame []byte) error            { return t.send(speakerAudio, frame) }
 
 func (t *WiFi) send(kind byte, payload []byte) error {
-	if len(payload) > 0xFFFE {
+	if 1+len(payload) > maxFrame {
 		return fmt.Errorf("frame too large: %d bytes", len(payload))
 	}
 	buf := make([]byte, 3+len(payload))

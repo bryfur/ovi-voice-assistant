@@ -63,10 +63,10 @@ func (w *whisper) Load() error {
 	return nil
 }
 
-func (w *whisper) Listen(ctx context.Context, mic <-chan []byte, onSpeech func()) (string, error) {
+func (w *whisper) Listen(ctx context.Context, mic <-chan []byte, onSpeech func(), _ Words) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	seg, err := listen(ctx, mic, w.vad, onSpeech, nil)
+	seg, err := listen(ctx, mic, w.vad, onSpeech, nil, nil)
 	if err != nil || len(seg) < SampleRate/10 {
 		return "", err
 	}

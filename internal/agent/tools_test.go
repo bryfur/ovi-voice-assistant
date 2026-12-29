@@ -13,7 +13,7 @@ import (
 
 func call(t *testing.T, name string, env *Env, args Args) string {
 	t.Helper()
-	for _, tool := range builtinTools() {
+	for _, tool := range append(builtinTools(), alarmTools()...) {
 		if tool.Name == name {
 			out, err := tool.Run(ctx, env, args)
 			if err != nil {
@@ -50,15 +50,15 @@ func TestTimerTools(t *testing.T) {
 	missing := call(t, "cancel_timer", env, Args{"label": "pasta"})
 	zero := call(t, "set_timer", env, Args{})
 	hours := call(t, "set_timer", env, Args{"minutes": 125.0})
-	env.CancelTimer("timer")
+	env.CancelTimer("")
 
-	if set != "Timer 'pasta' set for 1 minute, 30 seconds." || !strings.HasPrefix(check, "'pasta': 1 minute, 2") {
+	if set != "The pasta timer set for 1 minute, 30 seconds." || !strings.HasPrefix(check, "The pasta timer: 1 minute, 2") {
 		t.Fatalf("set=%q check=%q", set, check)
 	}
-	if cancel != "Timer 'pasta' cancelled." || missing != "No active timer named 'pasta'." {
+	if cancel != "The pasta timer cancelled." || missing != "There is no timer called 'pasta'." {
 		t.Fatalf("cancel=%q missing=%q", cancel, missing)
 	}
-	if zero != "Timer duration must be greater than zero." || hours != "Timer 'timer' set for 2 hours, 5 minutes." {
+	if zero != "Timer duration must be greater than zero." || hours != "The timer set for 2 hours, 5 minutes." {
 		t.Fatalf("zero=%q hours=%q", zero, hours)
 	}
 	if call(t, "check_timer", env, Args{}) != "No active timers." || spoken(0) != "0 seconds" {

@@ -5,6 +5,7 @@ package music
 
 import (
 	"context"
+	"time"
 
 	"github.com/bryfur/ovi-voice-assistant/internal/device"
 )
@@ -21,6 +22,18 @@ type Track struct {
 	Duration             int    // seconds
 	ID                   string // YouTube video id, or the service's own song id
 	Service              string // "youtube", "spotify" or "apple"
+	Art                  string // address of its cover
+}
+
+// Preparer is a Service that needs a moment before a track can start.
+type Preparer interface {
+	// Prepare gets a track that will be played soon ready, without blocking.
+	Prepare(track Track)
+}
+
+// Seeker is a Service that can start in the middle of a track.
+type Seeker interface {
+	PlayFrom(ctx context.Context, track Track, from time.Duration, out device.Output) error
 }
 
 // Service finds tracks and plays them.

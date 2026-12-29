@@ -3,15 +3,15 @@ package agent
 import (
 	"context"
 	"fmt"
-	"maps"
 	"math"
 	"math/rand/v2"
-	"slices"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bryfur/ovi-voice-assistant/internal/music"
+	"github.com/bryfur/ovi-voice-assistant/internal/ui"
 )
 
 // builtinTools are always available to the model.
@@ -19,13 +19,13 @@ func builtinTools() []Tool {
 	return []Tool{
 		{
 			Name:        "get_current_time",
-			Description: "Get the current date and time.",
+			Description: "Get the date and time in another timezone. Every message ends with the local time, so do not ask for that.",
 			Parameters:  schema(nil, map[string]any{"timezone": prop("string", "IANA timezone name (e.g. 'America/New_York'). Defaults to local time.")}),
 			Run:         currentTime,
 		},
 		{
 			Name:        "set_timer",
-			Description: "Set a countdown timer. The device will announce when it expires.",
+			Description: "Set a countdown timer for a duration. For a time of day use set_alarm, to be reminded of something set_reminder.",
 			Parameters: schema(nil, map[string]any{
 				"minutes": prop("number", "Duration in minutes."),
 				"seconds": prop("number", "Duration in seconds (added to minutes)."),
@@ -33,11 +33,11 @@ func builtinTools() []Tool {
 			}),
 			Run: setTimer,
 		},
-		{Name: "check_timer", Description: "Check the status of all active timers.", Run: checkTimers},
+		{Name: "check_timer", Description: "Tell how much time is left on the timers. Not needed before cancel_timer.", Run: checkTimers},
 		{
 			Name:        "cancel_timer",
 			Description: "Cancel an active timer.",
-			Parameters:  schema(nil, map[string]any{"label": prop("string", "The label of the timer to cancel.")}),
+			Parameters:  schema(nil, map[string]any{"label": prop("string", "The label of the timer to cancel. Leave out for the only one.")}),
 			Run:         cancelTimer,
 		},
 		{
@@ -94,7 +94,7 @@ func builtinTools() []Tool {
 			Name:        "play_music",
 			Description: "Search for and play music. Plays on all devices in sync when multiple are connected.",
 			Parameters: schema([]string{"query"}, map[string]any{
-				"query":   prop("string", "What to play: a song name, artist, genre, album, or playlist description."),
+				"query":   prop("string", "What to play, in the user's own words: keep the song title and artist exactly as they said them."),
 				"service": prop("string", "Music service to use: youtube (default), spotify or apple. Only services the user enabled work."),
 			}),
 			Run: playMusic,
@@ -141,7 +141,7 @@ func builtinTools() []Tool {
 
 func currentTime(_ context.Context, _ *Env, a Args) (string, error) {
 	now := time.Now()
-	if tz := a.String("timezone", ""); tz != "" {
+	if tz := a.String("timezone", ""); tz != "" && !strings.EqualFold(tz, "local") {
 		loc, err := time.LoadLocation(tz)
 		if err != nil {
 			return "", fmt.Errorf("unknown timezone %q", tz)
@@ -178,32 +178,69 @@ func plural(n int, unit string) string {
 
 func setTimer(_ context.Context, env *Env, a Args) (string, error) {
 	d := time.Duration(a.Float("minutes", 0)*60+a.Float("seconds", 0)) * time.Second
+	if env.asked != "" && !touched.MatchString(env.asked) && !aLong.MatchString(env.asked) {
+		env.words, env.final, env.pending = "For how long? "+listen, true, true // it made one up
+		return "They did not say how long. Ask.", nil
+	}
 	if d <= 0 {
 		return "Timer duration must be greater than zero.", nil
 	}
-	label := a.String("label", "timer")
+	label := timerName(a)
 	env.SetTimer(d, label)
-	return fmt.Sprintf("Timer '%s' set for %s.", label, spoken(d)), nil
+	env.Screen.Send(ui.Message{"t": "show", "screen": "timers"})
+	env.words = strings.ReplaceAll(spoken(d), ", ", " and ") + ", starting now."
+	if label != "" {
+		env.words = strings.ToUpper(label[:1]) + label[1:] + " timer: " + env.words
+	}
+	return fmt.Sprintf("%s set for %s.", named(label), spoken(d)), nil
 }
 
 func checkTimers(_ context.Context, env *Env, _ Args) (string, error) {
-	left := env.Timers()
-	if len(left) == 0 {
+	timers := env.Timers()
+	env.Screen.Send(ui.Message{"t": "show", "screen": "timers"})
+	if len(timers) == 0 {
 		return "No active timers.", nil
 	}
 	var parts []string
-	for _, label := range slices.Sorted(maps.Keys(left)) {
-		parts = append(parts, fmt.Sprintf("'%s': %s remaining", label, spoken(left[label])))
+	for _, t := range timers {
+		parts = append(parts, fmt.Sprintf("%s: %s remaining", named(t.Label), spoken(t.Left())))
 	}
 	return strings.Join(parts, "; "), nil
 }
 
 func cancelTimer(_ context.Context, env *Env, a Args) (string, error) {
-	label := a.String("label", "timer")
-	if env.CancelTimer(label) {
-		return fmt.Sprintf("Timer '%s' cancelled.", label), nil
+	label, timers := timerName(a), env.Timers()
+	if len(timers) == 1 && !strings.EqualFold(label, timers[0].Label) && (label == "" || timers[0].Label == "") {
+		label = timers[0].Label // the only one there is
 	}
-	return fmt.Sprintf("No active timer named '%s'.", label), nil
+	if env.CancelTimer(label) {
+		env.words = named(label) + " is off."
+		return named(label) + " cancelled.", nil
+	}
+	return fmt.Sprintf("There is no timer called '%s'.", label), nil
+}
+
+// timerName is a timer's label; models like to call a plain one "timer".
+func timerName(a Args) string {
+	label := strings.TrimSpace(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(a.String("label", ""))), "timer"))
+	if aLength.MatchString(label) { // "five minute" is how long, not what for
+		return ""
+	}
+	return label
+}
+
+// aLong matches whatever may say how long.
+var aLong = regexp.MustCompile(`(?i)\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|ninety|half|quarter|hour|minute|second|couple|few|same|again|another|egg|usual)`)
+
+const listen = "[LISTEN]" // has the device listen for the answer
+
+var aLength = regexp.MustCompile(`^[a-z0-9 -]*\b(second|minute|hour)s?$`)
+
+func named(label string) string {
+	if label == "" {
+		return "The timer"
+	}
+	return "The " + label + " timer"
 }
 
 // -- Dice and units --
@@ -259,7 +296,12 @@ func convertUnits(_ context.Context, _ *Env, a Args) (string, error) {
 
 // -- Music --
 
-func describe(t music.Track) string { return fmt.Sprintf("'%s' by %s", t.Title, t.Artist) }
+func describe(t music.Track) string {
+	if t.Artist == "" {
+		return "'" + t.Title + "'"
+	}
+	return fmt.Sprintf("'%s' by %s", t.Title, t.Artist)
+}
 
 // current is the track playing or paused, nil when there is no music.
 func current(env *Env) *music.Track {
@@ -282,6 +324,7 @@ func playMusic(ctx context.Context, env *Env, a Args) (string, error) {
 		return fmt.Sprintf("No results found for '%s'.", query), nil
 	}
 	env.Music.Play(tracks)
+	env.Screen.Send(ui.Message{"t": "show", "screen": "music"})
 	more := ""
 	if n := len(tracks) - 1; n > 0 {
 		more = fmt.Sprintf(" and %d more tracks", n)
@@ -295,6 +338,7 @@ func pauseMusic(_ context.Context, env *Env, _ Args) (string, error) {
 		return "No music is playing.", nil
 	}
 	env.Music.Pause()
+	env.words = "Paused."
 	return fmt.Sprintf("Paused %s.", describe(*t)), nil
 }
 
@@ -312,6 +356,7 @@ func skipTrack(_ context.Context, env *Env, _ Args) (string, error) {
 		return "No music is playing.", nil
 	}
 	if next := env.Music.Skip(); next != nil {
+		env.words = fmt.Sprintf("Next up, %s.", describe(*next))
 		return fmt.Sprintf("Skipping to %s.", describe(*next)), nil
 	}
 	return "No more tracks in the queue.", nil
@@ -322,6 +367,7 @@ func stopMusic(_ context.Context, env *Env, _ Args) (string, error) {
 		return "No music is playing.", nil
 	}
 	env.Music.Stop()
+	env.words = "Okay."
 	return "Music stopped.", nil
 }
 

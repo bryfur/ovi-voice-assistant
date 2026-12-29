@@ -28,6 +28,7 @@ type request struct {
 	ReasoningEffort string           `json:"reasoning_effort"`
 	TemplateKwargs  map[string]any   `json:"chat_template_kwargs"`
 	Think           *bool            `json:"think"`
+	ToolChoice      any              `json:"tool_choice"`
 }
 
 func (r request) role(i int) string    { return fmt.Sprint(r.Messages[i]["role"]) }

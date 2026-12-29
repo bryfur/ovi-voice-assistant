@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"unicode"
 )
 
 // ListenToken marks a reply that expects a follow-up; it is never spoken.
@@ -89,7 +90,8 @@ func split(ctx context.Context, tokens <-chan string, emit func(string) error) e
 
 // boundary returns the index just past the first chunk boundary that is
 // followed by a space (or ends the buffer), or 0. Sentence boundaries
-// need more than 10 characters so "3.14" or "Dr." do not split.
+// need more than 10 characters so "3.14" or "Dr." do not split, and after
+// a digit the end of the buffer is no boundary: "12:" may become "12:27".
 func boundary(buf []rune, first bool) int {
 	words := 0
 	for i, ch := range buf {
@@ -97,6 +99,9 @@ func boundary(buf []rune, first bool) int {
 			words++
 		}
 		if i+1 < len(buf) && buf[i+1] != ' ' {
+			continue
+		}
+		if i+1 == len(buf) && i > 0 && unicode.IsDigit(buf[i-1]) {
 			continue
 		}
 		if strings.ContainsRune(".!?", ch) && i > 10 {

@@ -52,10 +52,10 @@ func TestWakeStartsSessionWithoutArbitration(t *testing.T) {
 	tr.h.Event(device.EventWakeWord, wakePayload(2000, 100, "okay nabu"))
 	<-v.started
 	tr.h.Audio([]byte{1, 2, 3, 4})
-	waitFor(t, func() bool { _, _, mic := v.count(); return mic == 1 })
+	waitFor(t, func() bool { _, mic := v.count(); return mic == 1 })
 
-	if _, resets, _ := v.count(); resets != 1 || !c.Busy() {
-		t.Fatalf("resets=%d busy=%v", resets, c.Busy())
+	if !c.Busy() {
+		t.Fatal("no session running")
 	}
 }
 
@@ -71,7 +71,7 @@ func TestWakeAsksOnWakeToArbitrate(t *testing.T) {
 	tr.h.Event(device.EventWakeWord, wakePayload(3000, 1500, "hey jarvis"))
 	tr.h.Event(device.EventWakeWord, []byte("ok")) // older firmware: word only
 
-	if runs, _, _ := v.count(); got.conn != c || got.score != 0 || got.word != "ok" || runs != 0 {
+	if runs, _ := v.count(); got.conn != c || got.score != 0 || got.word != "ok" || runs != 0 {
 		t.Fatalf("got %+v runs=%d", got, runs)
 	}
 }
@@ -85,11 +85,11 @@ func TestStartSessionAndAbortWake(t *testing.T) {
 
 	c.StartSession("w")
 	<-v.started
-	waitFor(t, func() bool { _, _, mic := v.count(); return mic == 1 })
+	waitFor(t, func() bool { _, mic := v.count(); return mic == 1 })
 	c.AbortWake()
 
-	if _, resets, _ := v.count(); !tr.has(device.EventWakeAbort) || c.Busy() || resets != 1 {
-		t.Fatalf("abort=%v busy=%v resets=%d", tr.has(device.EventWakeAbort), c.Busy(), resets)
+	if !tr.has(device.EventWakeAbort) || c.Busy() {
+		t.Fatalf("abort=%v busy=%v", tr.has(device.EventWakeAbort), c.Busy())
 	}
 }
 
@@ -105,7 +105,7 @@ func TestFollowUpSkipsArbitration(t *testing.T) {
 	<-v.started
 	waitFor(t, func() bool { return !c.Busy() })
 
-	if runs, _, _ := v.count(); runs != 2 {
+	if runs, _ := v.count(); runs != 2 {
 		t.Fatalf("runs = %d", runs)
 	}
 }
@@ -180,4 +180,24 @@ func TestSessionPausesAndResumesMusic(t *testing.T) {
 		t.Fatalf("events = %v", tr.sent())
 	}
 	player.Stop()
+}
+
+func TestUserStopEndsSessionAndMusicCarriesOn(t *testing.T) {
+	svc := &silentService{started: make(chan struct{}, 8)}
+	player := music.NewPlayer(map[string]music.Service{"fake": svc})
+	c, tr, v := newConn(t, player)
+	defer player.Stop()
+	v.block = true
+	player.Play([]music.Track{{Title: "A", Service: "fake"}})
+	tr.h.Event(device.EventWakeWord, []byte("w"))
+	<-v.started
+
+	tr.h.Event(device.EventStop, nil) // stops the reply
+	<-svc.started
+	busy, paused := c.Busy(), player.Paused()
+	tr.h.Event(device.EventStop, nil) // stops the music
+
+	if busy || paused || !player.Paused() || player.Current() == nil || !tr.has(device.EventTTSEnd) {
+		t.Fatalf("busy=%v paused=%v then %v events=%v", busy, paused, player.Paused(), tr.sent())
+	}
 }

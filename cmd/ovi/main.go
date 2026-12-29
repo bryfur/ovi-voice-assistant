@@ -5,11 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/bryfur/ovi-voice-assistant/internal/cli"
 	"log/slog"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/bryfur/ovi-voice-assistant/internal/cli"
 
 	"github.com/bryfur/ovi-voice-assistant/internal/agent"
 	"github.com/bryfur/ovi-voice-assistant/internal/config"

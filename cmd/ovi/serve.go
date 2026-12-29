@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -46,6 +47,8 @@ func serve(s *config.Settings, deviceArgs []string) error {
 	if err != nil {
 		return err
 	}
+	devices.SetHome(s.Home)
+	devices.KeepClocks(filepath.Dir(config.ConfigPath()))
 	sched := scheduler.New(config.ExpandUser(s.Automations.Path),
 		func(ctx context.Context, prompt string) (string, error) { return va.Agent.Ask(ctx, prompt, nil) },
 		devices.Announce)

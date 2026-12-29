@@ -8,6 +8,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/bryfur/ovi-voice-assistant/internal/agent"
 	"github.com/bryfur/ovi-voice-assistant/internal/config"
@@ -15,6 +16,7 @@ import (
 	"github.com/bryfur/ovi-voice-assistant/internal/device/codec"
 	"github.com/bryfur/ovi-voice-assistant/internal/speech/stt"
 	"github.com/bryfur/ovi-voice-assistant/internal/speech/tts"
+	"github.com/bryfur/ovi-voice-assistant/internal/ui"
 )
 
 // Agent is the conversational surface the pipeline drives.
@@ -22,7 +24,6 @@ type Agent interface {
 	Load() error
 	Start(ctx context.Context) error
 	Stop()
-	Reset()
 	Run(ctx context.Context, text string, env *agent.Env, emit func(string)) error
 	Ask(ctx context.Context, text string, env *agent.Env) (string, error)
 }
@@ -77,13 +78,19 @@ func (v *VoiceAssistant) Stop() {
 	v.TTS.Close()
 }
 
-// Reset starts a fresh conversation.
-func (v *VoiceAssistant) Reset() { v.Agent.Reset() }
-
 // Run handles one utterance from mic and reports whether the reply asked
 // for a follow-up.
 func (v *VoiceAssistant) Run(ctx context.Context, out device.Output, mic <-chan []byte, env *agent.Env) bool {
-	text, err := v.STT.Listen(ctx, mic, func() { _ = out.SendEvent(ctx, device.EventVADStart, nil) })
+	if env == nil {
+		env = &agent.Env{}
+	}
+	var onWords stt.Words
+	if env.Screen != nil {
+		onWords = func(sure, guess string) {
+			env.Screen.Send(ui.Message{"t": "voice", "heard": sure, "guess": guess})
+		}
+	}
+	text, err := v.STT.Listen(ctx, mic, func() { _ = out.SendEvent(ctx, device.EventVADStart, nil) }, onWords)
 	if err != nil {
 		return v.fail(ctx, out, err)
 	}
@@ -94,22 +101,32 @@ func (v *VoiceAssistant) Run(ctx context.Context, out device.Output, mic <-chan 
 		return false
 	}
 	slog.Info("User said", "text", text)
+	env.Screen.Send(ui.Message{"t": "voice", "heard": text})
+	return v.Respond(ctx, out, text, env)
+}
+
+// Respond answers text, speaking as the answer is written.
+func (v *VoiceAssistant) Respond(ctx context.Context, out device.Output, text string, env *agent.Env) bool {
+	if env == nil {
+		env = &agent.Env{}
+	}
 
 	tokens := make(chan string, 64)
 	var reply strings.Builder
 	thought := make(chan error, 1)
+	caption := captions{screen: env.Screen}
 	go func() {
 		defer close(tokens)
 		thought <- v.Agent.Run(ctx, text, env, func(tok string) {
 			reply.WriteString(tok)
+			caption.add(tok)
 			select {
 			case tokens <- tok:
 			case <-ctx.Done():
 			}
 		})
 	}()
-	_ = out.SendEvent(ctx, device.EventTTSStart, nil)
-	err = v.speak(ctx, out, tokens)
+	err := v.speak(ctx, out, tokens)
 	if err != nil {
 		go func() { // let the agent finish talking to nobody
 			for range tokens {
@@ -131,12 +148,29 @@ func (v *VoiceAssistant) Run(ctx context.Context, out device.Output, mic <-chan 
 	return again
 }
 
+// captions puts the answer on the screen as it is written.
+type captions struct {
+	screen *ui.Screen
+	held   string // may be the start of a [LISTEN]
+}
+
+func (c *captions) add(tok string) {
+	text := c.held + tok
+	c.held = ""
+	text = strings.ReplaceAll(text, tts.ListenToken, "")
+	if i := strings.LastIndexByte(text, '['); i >= 0 && strings.HasPrefix(tts.ListenToken, text[i:]) {
+		text, c.held = text[:i], text[i:]
+	}
+	if text != "" {
+		c.screen.Send(ui.Message{"t": "voice", "more": text, "working": ""})
+	}
+}
+
 // Announce speaks text on the device.
 func (v *VoiceAssistant) Announce(ctx context.Context, out device.Output, text string) {
 	tokens := make(chan string, 1)
 	tokens <- text
 	close(tokens)
-	_ = out.SendEvent(ctx, device.EventTTSStart, nil)
 	if err := v.speak(ctx, out, tokens); err != nil {
 		v.fail(ctx, out, err)
 		return
@@ -144,8 +178,18 @@ func (v *VoiceAssistant) Announce(ctx context.Context, out device.Output, text s
 	_ = out.SendEvent(ctx, device.EventTTSEnd, nil)
 }
 
+// speak plays the reply, announcing it with its first audio so the device
+// shows it is thinking until there is something to hear.
 func (v *VoiceAssistant) speak(ctx context.Context, out device.Output, tokens <-chan string) error {
-	return tts.Stream(ctx, v.TTS, tokens, func(pcm []byte) error { return out.SendAudio(ctx, pcm) })
+	start := sync.OnceFunc(func() { _ = out.SendEvent(ctx, device.EventTTSStart, nil) })
+	err := tts.Stream(ctx, v.TTS, tokens, func(pcm []byte) error {
+		start()
+		return out.SendAudio(ctx, pcm)
+	})
+	if err == nil {
+		start() // even a silent reply must start before it can end
+	}
+	return err
 }
 
 // fail reports an error to the device, unless the session was cancelled.

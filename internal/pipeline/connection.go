@@ -10,7 +10,9 @@ import (
 	"github.com/bryfur/ovi-voice-assistant/internal/agent/scheduler"
 	"github.com/bryfur/ovi-voice-assistant/internal/device"
 	"github.com/bryfur/ovi-voice-assistant/internal/device/codec"
+	"github.com/bryfur/ovi-voice-assistant/internal/info"
 	"github.com/bryfur/ovi-voice-assistant/internal/music"
+	"github.com/bryfur/ovi-voice-assistant/internal/ui"
 )
 
 // Voice is what a connection needs from the voice pipeline.
@@ -18,7 +20,8 @@ type Voice interface {
 	Rate() int // sample rate of the speech produced
 	Run(ctx context.Context, out device.Output, mic <-chan []byte, env *agent.Env) bool
 	Announce(ctx context.Context, out device.Output, text string)
-	Reset()
+	// Respond answers what the user wrote or tapped; true asks for a follow-up.
+	Respond(ctx context.Context, out device.Output, text string, env *agent.Env) bool
 }
 
 // micBuffer is how many mic frames may queue up for a session (~80 s).
@@ -32,7 +35,7 @@ type Connection struct {
 	// OnWake, when set, decides whether a wake word starts a session
 	// (multi-device arbitration); otherwise every wake word does.
 	OnWake func(c *Connection, score int, word string)
-	// SetupDelay is the pause after connecting before the device is configured.
+	// SetupDelay is the pause after the link comes up before the device is configured.
 	SetupDelay time.Duration
 
 	t       device.Transport
@@ -50,6 +53,16 @@ type Connection struct {
 	done       chan struct{}
 	continuing bool         // the last reply asked for a follow-up
 	format     codec.Format // last speaker format announced, for logging
+
+	heard     []byte // part of a message from the screen
+	screenCtx context.Context
+	detach    context.CancelFunc // ends what fills the screen
+	weather   *info.Weather
+	unwatch   context.CancelFunc
+	artLock   sync.Mutex
+	art       *ui.Picture // of the track artOf, known to the screen as artID
+	artOf     string
+	artID     int
 }
 
 // NewConnection prepares a device that speaks the named codec; player may
@@ -71,8 +84,12 @@ func NewConnection(t device.Transport, codecName string, v Voice, player *music.
 	c.music = device.NewSpeaker(t, tunes)
 	c.speaker.OnConfig, c.music.OnConfig = c.logFormat, c.logFormat
 	c.env = &agent.Env{Announce: c.Announce, Music: player}
+	c.env.Ring, c.env.RingAlarm = c.ringTimer, c.ringAlarm
+	c.env.OnTimers(c.showTimers)
+	c.env.OnTimers(c.showAlarms)
 	if player != nil {
 		player.AddOutput(c.music)
+		player.OnChange(c.showMusic)
 	}
 	return c, nil
 }
@@ -83,14 +100,9 @@ func (c *Connection) Env() *agent.Env { return c.env }
 // SetScheduler makes the automation tools available.
 func (c *Connection) SetScheduler(s *scheduler.Scheduler) { c.env.Scheduler = s }
 
-// Start connects and configures the device.
+// Start connects the device, configuring it whenever the link comes up.
 func (c *Connection) Start() error {
-	err := c.t.Connect(device.Handler{Event: c.event, Audio: c.audio, Connect: c.configure, Disconnect: c.halt})
-	if err != nil {
-		return err
-	}
-	c.configure()
-	return nil
+	return c.t.Connect(device.Handler{Event: c.event, Audio: c.audio, Connect: c.configure, Disconnect: c.halt})
 }
 
 // Stop ends any session and disconnects.
@@ -110,10 +122,10 @@ func (c *Connection) Announce(text string) {
 	})
 }
 
-// StartSession begins a fresh conversation; the manager calls it for the
-// device that won arbitration.
+// StartSession begins a conversation, or takes up one of a moment ago; the
+// manager calls it for the device that won arbitration.
 func (c *Connection) StartSession(word string) {
-	c.voice.Reset()
+	c.env.Resume()
 	slog.Info("Voice session started", "device", c.Name, "wake_word", word)
 	c.start(c.session)
 }
@@ -132,12 +144,7 @@ func (c *Connection) AbortWake() {
 func (c *Connection) Busy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	select {
-	case <-c.done:
-		return false
-	default:
-		return c.done != nil
-	}
+	return c.done != nil && !closed(c.done)
 }
 
 // configure tells the device the speaker format; it answers with its mic
@@ -149,6 +156,7 @@ func (c *Connection) configure() {
 	if err := c.t.SendEvent(device.EventAudioConfig, device.AudioConfig(f)); err != nil {
 		slog.Error("Device setup failed", "device", c.Name, "err", err)
 	}
+	c.ringOn() // it may have come up in the middle of an alarm
 }
 
 func (c *Connection) event(e device.Event, payload []byte) {
@@ -157,12 +165,45 @@ func (c *Connection) event(e device.Event, payload []byte) {
 		c.wake(payload)
 	case device.EventMicConfig:
 		c.micConfig(payload)
+	case device.EventStop:
+		c.userStop()
+	case device.EventUI:
+		c.fromScreen(payload)
+	}
+}
+
+// userStop ends what the device was playing when its user said stop: a
+// session gives way to the music it interrupted, music itself pauses.
+func (c *Connection) userStop() {
+	c.mu.Lock()
+	session := c.done != nil && !closed(c.done) || c.continuing
+	c.continuing = false
+	c.mu.Unlock()
+	slog.Info("Stopped by the user", "device", c.Name, "session", session)
+	c.env.Silence()
+	c.env.Interrupt()
+	if session {
+		c.stop()
+		_ = c.t.SendEvent(device.EventTTSEnd, nil) // a TTS_START may have crossed the stop
+		c.continueMusic(context.Background())
+	} else if c.player != nil {
+		c.player.Pause()
+	}
+}
+
+func closed(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
 	}
 }
 
 // wake starts a session, or asks OnWake to arbitrate. A follow-up wake
 // (the previous reply ended with a question) is never arbitrated.
 func (c *Connection) wake(payload []byte) {
+	c.env.Interrupt()
 	c.stop()
 	c.interruptMusic()
 	c.mu.Lock()
@@ -239,8 +280,26 @@ func (c *Connection) session(ctx context.Context) {
 	c.continuing = again
 	c.mu.Unlock()
 	if !again {
-		c.continueMusic(ctx)
+		c.goOn(ctx)
 	}
+}
+
+// goOn takes up what a conversation interrupted: an alarm, or music.
+func (c *Connection) goOn(ctx context.Context) {
+	if ctx.Err() == nil && c.env.Ringing() {
+		go c.ringOn()
+		return
+	}
+	if next, ok := c.env.Continue(); ok && ctx.Err() == nil {
+		go func() {
+			time.Sleep(400 * time.Millisecond) // a breath, in which someone may have stopped it
+			if _, still := c.env.Continue(); still && ctx.Err() == nil {
+				c.answer(next)
+			}
+		}()
+		return
+	}
+	c.continueMusic(ctx)
 }
 
 func (c *Connection) interruptMusic() {
@@ -290,6 +349,11 @@ func (c *Connection) halt() {
 	if c.cancel != nil {
 		c.cancel()
 	}
+	if c.detach != nil {
+		c.detach()
+		c.detach = nil
+	}
+	c.heard = nil
 }
 
 // logFormat reports the speaker format whenever it changes.

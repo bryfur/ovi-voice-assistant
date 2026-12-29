@@ -3,6 +3,7 @@ package stt
 import (
 	"context"
 	"log/slog"
+	"math"
 	"time"
 
 	sherpa "github.com/k2-fsa/sherpa-onnx-go/sherpa_onnx"
@@ -33,46 +34,88 @@ type vad interface {
 
 // listen feeds mic audio through the VAD (and feed, when given) until an
 // utterance ends or a timeout fires. It returns the utterance, or nil
-// when nothing was said.
-func listen(ctx context.Context, mic <-chan []byte, v vad, onSpeech func(), feed func([]float32)) ([]float32, error) {
+// when nothing was said. talking, when given, tells from the words whether the
+// user goes on: the VAD takes a trailing voice for silence.
+func listen(ctx context.Context, mic <-chan []byte, v vad, onSpeech func(), feed func([]float32), talking func() bool) ([]float32, error) {
 	v.Reset()
-	start := time.Now()
-	spoke := false
+	spoke, got := false, 0
+	var level leveler
+	var said []float32                                           // before the VAD thought it was over
+	start, timeout := time.Now(), time.NewTimer(noSpeechTimeout) // fires even if the mic goes quiet
+	defer timeout.Stop()
 	for {
 		var chunk []byte
 		var ok bool
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-timeout.C:
+			if spoke {
+				slog.Warn("Max listen duration reached")
+				return append(said, flush(v)...), nil
+			}
+			slog.Info("No speech detected, giving up")
+			return nil, nil
 		case chunk, ok = <-mic:
 		}
 		if !ok {
-			return flush(v), nil
+			return append(said, flush(v)...), nil
 		}
-		s := samples(chunk)
+		s := level.apply(samples(chunk))
+		got += len(s)
 		v.Accept(s)
 		if feed != nil {
 			feed(s)
 		}
 		if !spoke && v.Speaking() {
 			spoke = true
+			timeout.Reset(maxListen - time.Since(start))
 			if onSpeech != nil {
 				onSpeech()
 			}
 		}
 		if seg, ok := v.Segment(); ok {
-			slog.Info("End of speech", "secs", float64(len(seg))/SampleRate)
+			said = append(said, seg...)
+		}
+		if said != nil && !v.Speaking() && (talking == nil || !talking()) {
+			seg := said
+			slog.Info("End of speech", "secs", float64(len(seg))/SampleRate, "after", time.Since(start).Round(time.Millisecond), "peak_db", peakDB(seg), "audio", time.Duration(got)*time.Second/SampleRate)
 			return seg, nil
 		}
-		switch elapsed := time.Since(start); {
-		case elapsed > maxListen:
-			slog.Warn("Max listen duration reached")
-			return flush(v), nil
-		case !spoke && elapsed > noSpeechTimeout:
-			slog.Info("No speech detected, giving up")
-			return nil, nil
-		}
 	}
+}
+
+// leveler brings quiet speech up to where the models expect it. It follows
+// the loudest of the last seconds, so words keep their proportions.
+type leveler struct{ peak float64 }
+
+const (
+	wantedPeak = 0.35  // of full scale
+	mostGain   = 10    // more only brings up the room
+	quietest   = 0.004 // below this it is the room
+)
+
+func (l *leveler) apply(s []float32) []float32 {
+	peak := 0.0
+	for _, v := range s {
+		peak = max(peak, math.Abs(float64(v)))
+	}
+	l.peak = max(peak, l.peak*math.Pow(0.75, float64(len(s))/SampleRate), quietest)
+	gain := float32(min(max(wantedPeak/l.peak, 1), mostGain))
+	for i := range s {
+		s[i] = min(max(s[i]*gain, -1), 1)
+	}
+	return s
+}
+
+// peakDB is the loudest sample relative to full scale: around -20 to -6 for
+// a healthy mic, near 0 when it clips.
+func peakDB(s []float32) int {
+	peak := 1e-5
+	for _, v := range s {
+		peak = max(peak, math.Abs(float64(v)))
+	}
+	return int(math.Round(20 * math.Log10(peak)))
 }
 
 // flush closes the open utterance, if any.

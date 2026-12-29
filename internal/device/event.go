@@ -17,7 +17,7 @@ const (
 	EventWakeWord    Event = iota + 1 // device → server: wake word heard; payload [2B peak][2B ambient][word]
 	EventVADStart                     // server → device: the user started talking
 	EventMicStop                      // server → device: stop streaming the mic
-	EventTTSStart                     // server → device: speaker audio follows
+	EventTTSStart                     // server → device: speaker audio follows; payload StreamMusic for music
 	EventTTSEnd                       // server → device: speaker audio done
 	EventContinue                     // server → device: keep listening after this reply
 	EventError                        // server → device: "code\x00message"
@@ -25,10 +25,16 @@ const (
 	EventMicConfig                    // both ways: mic format, see MicConfig
 	EventWakeAbort                    // server → device: another device won the wake word
 	EventSyncPlay                     // server → device: start playback at this NTP time (8B LE ms)
+	EventStop                         // device → server: the user stopped the reply or the music
+	EventUI                           // both ways: part of a JSON message for or from the screen: [1B more follow][text]
+	EventPicture                      // server → device: [2B id][2B width][2B height][4B offset][RGB565 pixels]
 )
 
+// StreamMusic is the TTS_START payload that marks music rather than speech.
+var StreamMusic = []byte{1}
+
 var eventNames = [...]string{"", "WAKE_WORD", "VAD_START", "MIC_STOP", "TTS_START", "TTS_END",
-	"CONTINUE", "ERROR", "AUDIO_CONFIG", "MIC_CONFIG", "WAKE_ABORT", "SYNC_PLAY"}
+	"CONTINUE", "ERROR", "AUDIO_CONFIG", "MIC_CONFIG", "WAKE_ABORT", "SYNC_PLAY", "STOP", "UI", "PICTURE"}
 
 func (e Event) String() string {
 	if e.valid() {

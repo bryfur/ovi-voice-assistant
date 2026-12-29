@@ -14,7 +14,8 @@ import (
 // events and raw PCM, delivered in order.
 type Output interface {
 	// SendEvent queues an event behind any audio already queued and waits
-	// until it has been sent.
+	// until it has been sent. Events that end playback also wait for that
+	// audio to play out; the rest go out without a gap in the audio.
 	SendEvent(ctx context.Context, e Event, payload []byte) error
 	// SendAudio queues PCM for playback.
 	SendAudio(ctx context.Context, pcm []byte) error
@@ -32,9 +33,8 @@ const (
 var errReset = errors.New("speaker reset")
 
 // Speaker encodes PCM for one device and paces it to real time. Audio and
-// events share one queue drained by one goroutine, so an event is sent
-// only once playback has caught up with the audio queued before it and
-// the device never cuts off a tail of buffered speech.
+// events share one queue drained by one goroutine, so they reach the
+// device in order.
 type Speaker struct {
 	t     Transport
 	codec codec.Codec
@@ -48,6 +48,7 @@ type Speaker struct {
 	ctx    context.Context // ends when the queue is reset
 	cancel context.CancelFunc
 	done   chan struct{}
+	last   chan struct{} // the done of the queue before this one
 
 	// Pacing state, touched only by the queue goroutine.
 	frames int
@@ -92,8 +93,15 @@ func (s *Speaker) SendAudio(ctx context.Context, pcm []byte) error {
 }
 
 func (s *Speaker) SendEvent(ctx context.Context, e Event, payload []byte) error {
+	if e == EventTTSEnd || e == EventError {
+		if err := s.finish(ctx); err != nil { // the end of the last word goes first
+			return err
+		}
+	}
 	return s.await(ctx, func(ctx context.Context) error {
-		s.catchUp(ctx)
+		if e == EventTTSEnd || e == EventError {
+			s.catchUp(ctx) // or the device would cut off buffered speech
+		}
 		if ctx.Err() != nil {
 			return errReset
 		}
@@ -109,19 +117,27 @@ func (s *Speaker) SendEvent(ctx context.Context, e Event, payload []byte) error 
 	})
 }
 
-func (s *Speaker) Flush(ctx context.Context) error {
+// finish queues the last partial frame.
+func (s *Speaker) finish(ctx context.Context) error {
 	s.mu.Lock()
-	tail, running := s.pcm, s.jobs != nil
+	tail := s.pcm
 	s.pcm = nil
 	s.mu.Unlock()
-	if len(tail) > 0 {
-		frame := make([]byte, s.f.PCMBytes())
-		copy(frame, tail)
-		if err := s.submit(ctx, func(ctx context.Context) { s.play(ctx, frame) }); err != nil {
-			return err
-		}
-		running = true
+	if len(tail) == 0 {
+		return nil
 	}
+	frame := make([]byte, s.f.PCMBytes())
+	copy(frame, tail)
+	return s.submit(ctx, func(ctx context.Context) { s.play(ctx, frame) })
+}
+
+func (s *Speaker) Flush(ctx context.Context) error {
+	if err := s.finish(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	running := s.jobs != nil
+	s.mu.Unlock()
 	if !running {
 		return nil
 	}
@@ -131,6 +147,9 @@ func (s *Speaker) Flush(ctx context.Context) error {
 func (s *Speaker) Reset() {
 	s.mu.Lock()
 	cancel, done := s.cancel, s.done
+	if done != nil {
+		s.last = done
+	}
 	s.jobs, s.ctx, s.cancel, s.done, s.pcm = nil, nil, nil, nil, nil
 	s.mu.Unlock()
 	if cancel != nil {
@@ -148,13 +167,16 @@ func (s *Speaker) queue() (chan func(context.Context), context.Context) {
 		s.jobs = make(chan func(context.Context), queueSize)
 		s.ctx, s.cancel = context.WithCancel(context.Background())
 		s.done = make(chan struct{})
-		go s.run(s.jobs, s.ctx, s.done)
+		go s.run(s.jobs, s.ctx, s.done, s.last)
 	}
 	return s.jobs, s.ctx
 }
 
-func (s *Speaker) run(jobs chan func(context.Context), ctx context.Context, done chan struct{}) {
+func (s *Speaker) run(jobs chan func(context.Context), ctx context.Context, done, last chan struct{}) {
 	defer close(done)
+	if last != nil {
+		<-last // two at once would mix up the audio and its pace
+	}
 	s.frames = 0
 	for {
 		select {
@@ -167,6 +189,9 @@ func (s *Speaker) run(jobs chan func(context.Context), ctx context.Context, done
 }
 
 func (s *Speaker) submit(ctx context.Context, job func(context.Context)) error {
+	if err := ctx.Err(); err != nil {
+		return err // or it would start a new queue right after a Reset
+	}
 	jobs, queue := s.queue()
 	select {
 	case jobs <- job:

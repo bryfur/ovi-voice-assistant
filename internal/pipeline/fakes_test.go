@@ -9,6 +9,7 @@ import (
 
 	"github.com/bryfur/ovi-voice-assistant/internal/agent"
 	"github.com/bryfur/ovi-voice-assistant/internal/device"
+	"github.com/bryfur/ovi-voice-assistant/internal/speech/stt"
 )
 
 var ctx = context.Background()
@@ -39,9 +40,12 @@ type fakeSTT struct {
 
 func (f *fakeSTT) Load() error { return nil }
 func (f *fakeSTT) Close()      { f.closed = true }
-func (f *fakeSTT) Listen(_ context.Context, _ <-chan []byte, onSpeech func()) (string, error) {
+func (f *fakeSTT) Listen(_ context.Context, _ <-chan []byte, onSpeech func(), onWords stt.Words) (string, error) {
 	if f.speech && onSpeech != nil {
 		onSpeech()
+	}
+	if f.transcript != "" && onWords != nil {
+		onWords("", f.transcript)
 	}
 	return f.transcript, f.err
 }
@@ -52,13 +56,11 @@ type fakeAgent struct {
 	err      error
 	slow     time.Duration
 	inputs   []string
-	resets   int
 }
 
 func (a *fakeAgent) Load() error                 { return nil }
 func (a *fakeAgent) Start(context.Context) error { return nil }
 func (a *fakeAgent) Stop()                       {}
-func (a *fakeAgent) Reset()                      { a.resets++ }
 func (a *fakeAgent) Ask(context.Context, string, *agent.Env) (string, error) {
 	return a.response, a.err
 }
@@ -131,6 +133,7 @@ type fakeTransport struct {
 func (f *fakeTransport) String() string { return "fake" }
 func (f *fakeTransport) Connect(h device.Handler) error {
 	f.h = h
+	h.Connect()
 	return nil
 }
 func (f *fakeTransport) Disconnect() error { return nil }
@@ -172,7 +175,6 @@ type fakeVoice struct {
 	mu        sync.Mutex
 	runs      int
 	announces []string
-	resets    int
 	mic       [][]byte
 	followUp  bool
 	started   chan struct{}
@@ -181,12 +183,9 @@ type fakeVoice struct {
 
 func newFakeVoice() *fakeVoice { return &fakeVoice{started: make(chan struct{}, 16)} }
 
-func (v *fakeVoice) Rate() int { return 16000 }
-func (v *fakeVoice) Reset() {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.resets++
-}
+func (v *fakeVoice) Rate() int                                                       { return 16000 }
+func (v *fakeVoice) Respond(context.Context, device.Output, string, *agent.Env) bool { return false }
+
 func (v *fakeVoice) Announce(_ context.Context, _ device.Output, text string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -213,10 +212,10 @@ func (v *fakeVoice) Run(ctx context.Context, _ device.Output, mic <-chan []byte,
 		}
 	}
 }
-func (v *fakeVoice) count() (runs, resets, micChunks int) {
+func (v *fakeVoice) count() (runs, micChunks int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return v.runs, v.resets, len(v.mic)
+	return v.runs, len(v.mic)
 }
 
 func waitFor(t *testing.T, cond func() bool) {

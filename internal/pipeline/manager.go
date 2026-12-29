@@ -2,14 +2,19 @@ package pipeline
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/bryfur/ovi-voice-assistant/internal/agent/scheduler"
+	"github.com/bryfur/ovi-voice-assistant/internal/config"
 	"github.com/bryfur/ovi-voice-assistant/internal/device"
+	"github.com/bryfur/ovi-voice-assistant/internal/info"
 	"github.com/bryfur/ovi-voice-assistant/internal/music"
 )
 
@@ -51,14 +56,22 @@ func NewManager(transports []device.Transport, codecName string, v Voice, player
 	return m, nil
 }
 
-// Start connects every device.
+// Start connects every device at once; one that is offline joins later.
 func (m *Manager) Start() error {
-	for _, c := range m.Connections {
-		if err := c.Start(); err != nil {
-			return fmt.Errorf("device %s: %w", c.Name, err)
-		}
+	errs := make([]error, len(m.Connections))
+	var wg sync.WaitGroup
+	for i, c := range m.Connections {
+		wg.Go(func() {
+			if err := c.Start(); err != nil {
+				errs[i] = fmt.Errorf("device %s: %w", c.Name, err)
+			}
+		})
 	}
-	slog.Info("Devices connected", "count", len(m.Connections), "arbitration", len(m.Connections) > 1)
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	slog.Info("Serving devices", "count", len(m.Connections), "arbitration", len(m.Connections) > 1)
 	return nil
 }
 
@@ -81,6 +94,22 @@ func (m *Manager) Stop() {
 func (m *Manager) Announce(text string) {
 	for _, c := range m.Connections {
 		c.Announce(text)
+	}
+}
+
+// SetHome says where the devices are and what their screens follow.
+func (m *Manager) SetHome(home config.HomeConfig) {
+	market := &info.Market{Symbols: home.Stocks}
+	for _, c := range m.Connections {
+		c.SetHome(home, market)
+	}
+}
+
+// KeepClocks stores each device's timers and alarms in dir.
+func (m *Manager) KeepClocks(dir string) {
+	for _, c := range m.Connections {
+		name, _, _ := strings.Cut(c.Name, ":")
+		c.env.Keep(filepath.Join(dir, "clock-"+strings.NewReplacer("/", "-", " ", "-").Replace(name)+".json"))
 	}
 }
 

@@ -55,7 +55,7 @@ func read(t *testing.T, c net.Conn) []byte {
 }
 
 func TestWiFiDefaultPortAndString(t *testing.T) {
-	if NewWiFi("192.168.1.42", 0).String() != "192.168.1.42:6055" || NewWiFi("h", 9999).String() != "h:9999" {
+	if NewWiFi("192.168.1.42", 0).String() != "192.168.1.42:6055" || NewWiFi("h", 80).String() != "h:80" {
 		t.Fatal("address formatting wrong")
 	}
 }
@@ -64,6 +64,9 @@ func TestWiFiSendsFramesAndDropsWhenDisconnected(t *testing.T) {
 	p, tr := listen(t)
 	if err := tr.SendEvent(EventTTSStart, nil); err != nil {
 		t.Fatal("sending while disconnected must be a no-op")
+	}
+	if err := tr.SendAudio(make([]byte, maxFrame)); err == nil {
+		t.Fatal("a frame the device cannot buffer must be refused")
 	}
 	if err := tr.Connect(Handler{}); err != nil {
 		t.Fatal(err)
@@ -114,6 +117,7 @@ func TestWiFiReconnectsAfterDrop(t *testing.T) {
 	dropped, back := make(chan struct{}, 1), make(chan struct{}, 1)
 	tr.Connect(Handler{Disconnect: func() { dropped <- struct{}{} }, Connect: func() { back <- struct{}{} }})
 	c := p.accept(t)
+	<-back // the first link
 
 	c.Close() // the device goes away
 
@@ -131,5 +135,29 @@ func TestWiFiReconnectsAfterDrop(t *testing.T) {
 	tr.SendEvent(EventTTSEnd, nil)
 	if got := read(t, c2); got[0] != byte(EventTTSEnd) {
 		t.Fatalf("frame after reconnect = %v", got)
+	}
+}
+
+func TestWiFiConnectWaitsForAnOfflineDevice(t *testing.T) {
+	p, tr := listen(t)
+	addr := p.ln.Addr().String()
+	p.ln.Close() // the device is off
+	up := make(chan struct{}, 1)
+
+	err := tr.Connect(Handler{Connect: func() { up <- struct{}{} }})
+	early := len(up)
+	ln, lerr := net.Listen("tcp", addr) // and now it is on
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	defer ln.Close()
+
+	if err != nil || early != 0 {
+		t.Fatalf("err=%v early=%d", err, early)
+	}
+	select {
+	case <-up:
+	case <-time.After(2 * time.Second):
+		t.Fatal("device never joined")
 	}
 }

@@ -44,7 +44,7 @@ func TestListenReturnsSegmentAndFiresSpeechOnce(t *testing.T) {
 	v := &fakeVAD{speakAt: 2, endAt: 5}
 	speech, fed := 0, 0
 
-	seg, err := listen(context.Background(), chunks(10), v, func() { speech++ }, func(s []float32) { fed += len(s) })
+	seg, err := listen(context.Background(), chunks(10), v, func() { speech++ }, func(s []float32) { fed += len(s) }, nil)
 
 	if err != nil || len(seg) != 100 || speech != 1 || v.resets != 1 || fed != 5*320 {
 		t.Fatalf("seg=%d err=%v speech=%d resets=%d fed=%d", len(seg), err, speech, v.resets, fed)
@@ -67,8 +67,8 @@ func TestListenGivesUpOnlyIfNobodySpoke(t *testing.T) {
 		return mic
 	}
 
-	silent, err := listen(context.Background(), slow(20), &fakeVAD{}, nil, nil)
-	late, err2 := listen(context.Background(), slow(20), &fakeVAD{speakAt: 2, endAt: 15}, nil, nil) // ends after the timeout
+	silent, err := listen(context.Background(), slow(20), &fakeVAD{}, nil, nil, nil)
+	late, err2 := listen(context.Background(), slow(20), &fakeVAD{speakAt: 2, endAt: 15}, nil, nil, nil) // ends after the timeout
 
 	if err != nil || silent != nil || err2 != nil || len(late) != 100 {
 		t.Fatalf("silent=%v err=%v late=%d err2=%v", silent, err, len(late), err2)
@@ -81,8 +81,8 @@ func TestListenFlushesWhenMicClosesAndHonoursCancel(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	seg, err := listen(context.Background(), mic, &fakeVAD{speakAt: 1}, nil, nil)
-	_, cerr := listen(cancelled, make(chan []byte), &fakeVAD{}, nil, nil)
+	seg, err := listen(context.Background(), mic, &fakeVAD{speakAt: 1}, nil, nil, nil)
+	_, cerr := listen(cancelled, make(chan []byte), &fakeVAD{}, nil, nil, nil)
 
 	if err != nil || len(seg) != 50 || cerr == nil {
 		t.Fatalf("seg=%d err=%v cerr=%v", len(seg), err, cerr)
@@ -100,5 +100,28 @@ func TestNewProvidersAndSamples(t *testing.T) {
 	}
 	if s := samples([]byte{0x00, 0x80, 0xff, 0x7f}); s[0] != -1 || s[1] < 0.999 {
 		t.Fatalf("samples = %v", s)
+	}
+}
+
+func TestListenTimesOutWhenTheMicGoesQuiet(t *testing.T) {
+	oldNo, oldMax := noSpeechTimeout, maxListen
+	noSpeechTimeout, maxListen = 20*time.Millisecond, 60*time.Millisecond
+	defer func() { noSpeechTimeout, maxListen = oldNo, oldMax }()
+
+	silent, err := listen(context.Background(), make(chan []byte), &fakeVAD{}, nil, nil, nil)
+	cut, err2 := listen(context.Background(), chunks(3), &fakeVAD{speakAt: 1}, nil, nil, nil)
+
+	if err != nil || silent != nil || err2 != nil || len(cut) != 50 {
+		t.Fatalf("silent=%v err=%v cut=%d err2=%v", silent, err, len(cut), err2)
+	}
+}
+
+func TestListenGoesOnWhileWordsCome(t *testing.T) {
+	v := &fakeVAD{speakAt: 2, endAt: 5} // takes the quiet end for silence
+
+	seg, err := listen(context.Background(), chunks(20), v, nil, nil, func() bool { return v.accepted < 12 })
+
+	if err != nil || len(seg) != 100 || v.accepted != 12 {
+		t.Fatalf("err=%v seg=%d after %d chunks", err, len(seg), v.accepted)
 	}
 }

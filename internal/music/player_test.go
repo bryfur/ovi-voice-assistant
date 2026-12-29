@@ -3,6 +3,7 @@ package music
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -180,5 +181,34 @@ func TestSearchDispatch(t *testing.T) {
 	}
 	if !slices.Equal(p.Services(), []string{"fake", "youtube"}) {
 		t.Fatalf("services = %v", p.Services())
+	}
+}
+
+type brokenService struct{ tried chan string }
+
+func (b brokenService) Search(context.Context, string, int) ([]Track, error) { return nil, nil }
+func (b brokenService) Play(_ context.Context, t Track, _ device.Output) error {
+	b.tried <- t.Title
+	return errors.New("403 Forbidden")
+}
+
+func TestPlaybackGivesUpWhenNothingPlays(t *testing.T) {
+	b := brokenService{make(chan string, 10)}
+	p := NewPlayer(map[string]Service{"broken": b})
+	p.AddOutput(&sink{})
+	var tracks []Track
+	for _, title := range []string{"A", "B", "C", "D", "E"} {
+		tracks = append(tracks, Track{Title: title, Service: "broken"})
+	}
+
+	p.Play(tracks)
+	p.Continue()
+	p.mu.Lock()
+	done := p.done
+	p.mu.Unlock()
+	<-done
+
+	if len(b.tried) != maxFailures || p.Current() != nil {
+		t.Fatalf("tried %d tracks, current = %v", len(b.tried), p.Current())
 	}
 }

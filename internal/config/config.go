@@ -84,13 +84,18 @@ type LLMConfig struct {
 	// (reasoning_effort=none, plus enable_thinking=false / think=false for
 	// local servers). Leave true to send nothing.
 	Reasoning bool `yaml:"reasoning"`
+	// Thinking is the most tokens a thinking model may think, for vLLM; 0 is no limit.
+	Thinking int `yaml:"thinking"`
 }
 
 // STTConfig configures speech-to-text.
 type STTConfig struct {
 	Provider string  `yaml:"provider"` // nemotron | whisper
 	Model    string  `yaml:"model"`    // nemotron: chunk (80ms|160ms|560ms|1120ms); whisper: tiny.en, base.en, ...
+	Live     string  `yaml:"live"`     // nemotron: chunk of a second, quicker model that only fills the screen while one talks (80ms|160ms); empty: without
 	Language string  `yaml:"language"` // whisper multilingual models only
+	Final    string  `yaml:"final"`    // base URL of an OpenAI-compatible server whose model writes the final transcript, such as http://127.0.0.1:8001/v1; empty: without
+	Record   string  `yaml:"record"`   // folder to keep the last 40 utterances in, to find out why they were misheard; empty: keep none
 	Silence  float64 `yaml:"silence"`  // seconds of silence that end an utterance; the main latency knob
 }
 
@@ -123,6 +128,15 @@ type AutomationsConfig struct {
 	Path string `yaml:"path"`
 }
 
+// HomeConfig says where the devices are, for the weather, and what to follow.
+type HomeConfig struct {
+	Place     string   `yaml:"place"` // shown with the weather
+	Latitude  float64  `yaml:"latitude"`
+	Longitude float64  `yaml:"longitude"`
+	Celsius   bool     `yaml:"celsius"`
+	Stocks    []string `yaml:"stocks"` // symbols, up to 18
+}
+
 // DeviceList is a comma-separated device string that also accepts a YAML
 // sequence.
 type DeviceList string
@@ -152,6 +166,7 @@ type Settings struct {
 	BLE         BLEConfig         `yaml:"ble"`
 	Music       MusicConfig       `yaml:"music"`
 	Automations AutomationsConfig `yaml:"automations"`
+	Home        HomeConfig        `yaml:"home"`
 	Devices     DeviceList        `yaml:"devices"` // host[:port[:key]], comma-separated or a list
 }
 

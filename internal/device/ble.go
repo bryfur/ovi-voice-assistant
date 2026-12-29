@@ -66,7 +66,7 @@ func (t *BLE) Connect(h Handler) error {
 	t.mu.Lock()
 	t.h, t.closing = h, false
 	t.ctx, t.cancel = context.WithCancel(context.Background())
-	first := t.found == nil
+	ctx, first := t.ctx, t.found == nil
 	t.mu.Unlock()
 	if first {
 		if err := t.adapter.Enable(); err != nil {
@@ -74,7 +74,8 @@ func (t *BLE) Connect(h Handler) error {
 		}
 		t.adapter.SetConnectHandler(t.onLink)
 	}
-	return t.dial()
+	connect(ctx, t.String(), bleRetry, t.dial, h)
+	return nil
 }
 
 func (t *BLE) Disconnect() error {
@@ -160,8 +161,8 @@ func (t *BLE) dial() error {
 		return fmt.Errorf("ble: subscribe mic: %w", err)
 	}
 	return byUUID[bleControl].EnableNotifications(func(b []byte) {
-		if e := Event(b[0]); len(b) > 0 && e.valid() && h.Event != nil {
-			h.Event(e, append([]byte(nil), b[1:]...))
+		if len(b) > 0 && Event(b[0]).valid() && h.Event != nil {
+			h.Event(Event(b[0]), append([]byte(nil), b[1:]...))
 		}
 	})
 }

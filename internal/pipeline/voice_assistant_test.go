@@ -57,7 +57,7 @@ func TestRunErrorsReachTheDevice(t *testing.T) {
 	va.TTS = &slowTTS{err: errors.New("no voice")}
 	va.Run(ctx, ttsErr, nil, nil)
 
-	if sttErr.eventNames() != "ERROR" || agentErr.eventNames() != "MIC_STOP,TTS_START,ERROR" || ttsErr.eventNames() != "MIC_STOP,TTS_START,ERROR" {
+	if sttErr.eventNames() != "ERROR" || agentErr.eventNames() != "MIC_STOP,TTS_START,ERROR" || ttsErr.eventNames() != "MIC_STOP,ERROR" {
 		t.Fatalf("stt=%s agent=%s tts=%s", sttErr.eventNames(), agentErr.eventNames(), ttsErr.eventNames())
 	}
 }
@@ -127,5 +127,20 @@ func TestNewRejectsUnknownProviders(t *testing.T) {
 	}
 	if va, err := New(config.Default()); err != nil || va.Rate() != 24000 {
 		t.Fatalf("va=%v err=%v", va, err)
+	}
+}
+
+// The device shows "thinking" until TTS_START, so it must come with the
+// first audio, not before the agent has said anything.
+func TestReplyIsAnnouncedWithItsFirstAudio(t *testing.T) {
+	out := &recordingOutput{start: time.Now()}
+	va := newVA(&fakeSTT{transcript: "hi"}, &fakeAgent{response: "Hello there friend."})
+	va.TTS = &slowTTS{delay: 50 * time.Millisecond}
+
+	va.Run(ctx, out, nil, nil)
+
+	stop, start, audio := out.times[0], out.times[1], out.times[2]
+	if start-stop < 50*time.Millisecond || audio-start > 20*time.Millisecond {
+		t.Fatalf("MIC_STOP at %v, TTS_START at %v, audio at %v", stop, start, audio)
 	}
 }
