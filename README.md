@@ -34,6 +34,7 @@ ESPHome Device (speaker)   ◄── encoded audio ◄────────�
 | [ESP32-S3-BOX-3](https://www.espressif.com/en/dev-board/esp32-s3-box-3) | WiFi | LC3 | Dual mics, ES8311 DAC |
 | [Elecrow CrowPanel 9"](https://www.elecrow.com/crowpanel-advance-9-0-hmi-esp32-p4-ai-display.html) | WiFi | LC3 | ESP32-P4 + C6, touchscreen |
 | [Elecrow CrowPanel Advance 5"](https://www.elecrow.com/crowpanel-advance-5-0-hmi-esp32-s3-ai-display.html) | WiFi | LC3 | ESP32-S3, touchscreen |
+| [Waveshare P4 Touch LCD 7B](https://www.waveshare.com/wiki/ESP32-P4-WIFI6-Touch-LCD-7B) | WiFi | LC3 | ESP32-P4 + C6, dual mics, touchscreen with Ovi's own 60 Hz screens (`ovi_ui`) |
 
 ## Requirements
 
@@ -87,6 +88,8 @@ llm:
 stt:
   provider: nemotron         # nemotron | whisper
   model: 560ms               # nemotron chunk: 80ms | 160ms | 560ms | 1120ms
+  live: 80ms                 # nemotron: a second, quicker chunk that shows your words on the screen as you talk (~500 MB more); leave out for none
+  final: http://127.0.0.1:8001/v1  # a larger model that writes the final transcript, on any OpenAI-compatible server (Cohere Transcribe 2 on vLLM: ~70 ms on a DGX Spark, 5 GB); without an answer in 1.5 s the streaming one's stands
                              # whisper: tiny.en | base.en | small.en | medium.en | turbo | distil-large-v3
   silence: 0.75              # seconds of silence that end your turn; lower = snappier, higher = tolerates pauses
 
@@ -139,9 +142,26 @@ ovi --gen-key
 
 writes an `api_encryption_key` to `esphome/secrets.yaml`. The device YAMLs use it for ESPHome's native API (the ESPHome dashboard and OTA tooling). Ovi's own link on port 6055 is not encrypted yet; a key given as `host:port:KEY` is accepted and ignored.
 
+## Screens
+
+Panels with the `ovi_ui` component (1024x600, ESP32-P4) show a clock with the weather, the conversation as it happens, music with its cover, timers, the forecast, a live stock market and settings. The model also lays out screens of its own with `show_ui`: recipes, comparisons, plans, quizzes, with buttons that go back to it when tapped. Recipes are cooked step by step; quizzes, stories and instructions are pages the model makes at once. Going through them ("next step", tapping an answer) does not wait for the model. Alarms, reminders and timers are kept in `~/.ovi/clock-<device>.json` and outlive a restart. The panel's ESPHome action `show` takes the same messages, for Home Assistant. Everything comes from the server over the voice link, as JSON in `UI` events (`0x0D`) and RGB565 pixels in `PICTURE` events (`0x0E`).
+
+```yaml
+home:
+  place: New York        # shown with the weather
+  latitude: 40.71
+  longitude: -74.01
+  celsius: false
+  stocks: [NVDA, AAPL]   # up to 18
+llm:
+  thinking: 400          # most tokens a thinking model may think (vLLM)
+```
+
+Weather is from open-meteo.com, stock prices from CNBC and Yahoo Finance's web sites, news from Google News, facts from Wikipedia. None needs a key; the stock and news sources are not official APIs.
+
 ## Agent tools
 
-19 built-in tools: timers (`set_timer`, `check_timer`, `cancel_timer`), `get_current_time`, `calculate`, `unit_convert`, `roll_dice`, `random_number`, `flip_coin`, music (`play_music` with a `service` of youtube / spotify / apple, `pause_music`, `resume_music`, `skip_track`, `stop_music`, `now_playing`) and automations (`create_automation`, `list_automations`, `delete_automation`, `toggle_automation`). Add more through MCP servers (`llm.mcp_servers`) and sub-agents (`llm.agents`); see `mcp.json` and `agents.json`.
+34 built-in tools: alarms and reminders (repeating, with snooze), recipes with step-by-step cooking, weather, stocks, news, Wikipedia (`look_up`), web pages (`read_page`), lists, volume and brightness (`set_device`), screens (`show_screen`, `show_ui`), timers (`set_timer`, `check_timer`, `cancel_timer`), `get_current_time`, `calculate`, `unit_convert`, `roll_dice`, `random_number`, `flip_coin`, music (`play_music` with a `service` of youtube / spotify / apple, `pause_music`, `resume_music`, `skip_track`, `stop_music`, `now_playing`) and automations (`create_automation`, `list_automations`, `delete_automation`, `toggle_automation`). Add more through MCP servers (`llm.mcp_servers`) and sub-agents (`llm.agents`); see `mcp.json` and `agents.json`.
 
 ## Latency
 

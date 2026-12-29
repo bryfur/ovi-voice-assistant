@@ -112,6 +112,7 @@ Both directions (server→device write, device→server notify) use the same for
 | `0x09` | MIC_CONFIG | Bidirectional | Mic/encoder codec configuration |
 | `0x0A` | WAKE_ABORT | Server → Device | Abort wake (another device won arbitration) |
 | `0x0B` | SYNC_PLAY | Server → Device | Start playback at NTP timestamp |
+| `0x0C` | STOP | Device → Server | The user stopped the reply or the music |
 
 ### 5.2 Event Payloads
 
@@ -153,7 +154,11 @@ No payload. Tells the device to stop streaming mic audio. The device transitions
 
 #### TTS_START (0x04) — Server → Device
 
-No payload. Signals that speaker audio frames will follow.
+```
+[1 byte: stream]  (1=music; absent=speech)
+```
+
+Signals that speaker audio frames will follow. For a reply it is sent together with the first audio, so the device can show that it is thinking until then.
 
 **Important**: Before sending TTS_START, the server should send an `AUDIO_CONFIG` event with the speaker codec parameters (sample rate, nbyte, codec, channels). The device uses this to configure its audio decoder. The Go `device.Speaker` does this automatically.
 
@@ -222,6 +227,10 @@ No payload. Sent when another device won wake-word arbitration. The device stops
 
 For multi-room synchronized playback. The device buffers incoming audio into its ring buffer until the NTP timestamp is reached, then starts the speaker and drains the buffer. Requires the device to have NTP time configured.
 
+#### STOP (0x0C) — Device → Server
+
+No payload. The user said "stop" or pressed the button. The device has already gone quiet; the server cancels the running session and lets interrupted music carry on, or pauses the music if no session was running. It is not sent when a new wake word interrupts playback, since the WAKE_WORD that follows ends the session.
+
 ---
 
 ## 6. Audio Protocol
@@ -245,7 +254,7 @@ Written to AUDIO_RX using write-without-response. Each write contains raw encode
 On **WiFi (TCP)**, all messages use length-prefixed frames with a type byte:
 ```
 [2 bytes LE: payload_length]
-[1 byte: frame_type (0x01-0x0B for events, 0x20 for mic, 0x21 for speaker)]
+[1 byte: frame_type (0x01-0x0C for events, 0x20 for mic, 0x21 for speaker)]
 [N bytes: frame payload]
 ```
 
@@ -569,6 +578,7 @@ EVT_AUDIO_CONFIG   = 0x08
 EVT_MIC_CONFIG     = 0x09
 EVT_WAKE_ABORT     = 0x0A
 EVT_SYNC_PLAY      = 0x0B
+EVT_STOP           = 0x0C
 
 # Codec IDs
 CODEC_PCM          = 0
@@ -622,7 +632,7 @@ MAX_ENCODED_FRAME   = 244     # bytes (fits in one BLE notification)
 
 ### Key Protocol Difference
 
-On WiFi, **all** data (audio + events) flows over one TCP stream, multiplexed with type bytes (`0x01`-`0x0B` for events, `0x20`/`0x21` for audio).
+On WiFi, **all** data (audio + events) flows over one TCP stream, multiplexed with type bytes (`0x01`-`0x0C` for events, `0x20`/`0x21` for audio).
 
 On BLE, data is **separated by characteristic**:
 - AUDIO_TX → mic audio only
