@@ -60,9 +60,6 @@ esphome:
         - light.turn_on:
             id: back_light
             brightness: 80%
-        - number.set:
-            id: speaker_volume
-            value: 60
         - delay: 10s
         - script.execute: update_c6
 
@@ -282,6 +279,10 @@ number:
     restore_value: true
     optimistic: true
     unit_of_measurement: "%"
+    on_value:
+      - speaker.volume_set:
+          id: i2s_audio_speaker
+          volume: !lambda return x / 100.0;
 
 # --- Wake Word ---
 
@@ -315,7 +316,7 @@ micro_wake_word:
                     condition:
                       lambda: return id(voice_asst).is_running();
                     then:
-                      - lambda: id(voice_asst).request_stop();
+                      - lambda: id(voice_asst).interrupt();
                       - delay: 100ms
                 - if:
                     condition:

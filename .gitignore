@@ -12,3 +12,7 @@ esphome/secrets.yaml
 
 # ESPHome build artefacts
 .esphome
+
+# Python
+__pycache__/
+*.pyc

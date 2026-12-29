@@ -1,0 +1,350 @@
+# Ovi — Open Voice Assistant — ESPHome config for Waveshare ESP32-P4-WIFI6-Touch-LCD-7B
+#
+# The board has an ESP32-P4 with 32 MB flash and 32 MB PSRAM, a 7" 1024x600
+# IPS touchscreen, dual ES7210 microphones and an ES8311 speaker DAC.  WiFi is
+# provided by an ESP32-C6 companion chip over SDIO (esp32_hosted).
+#
+# Hardware:
+#   - I2C:                   SDA=GPIO7, SCL=GPIO8
+#   - ES7210 ADC (dual mic): I2C 0x40, I2S DIN=GPIO11
+#   - ES8311 DAC (speaker):  I2C 0x18, I2S DOUT=GPIO9
+#   - Shared I2S bus:        MCLK=GPIO13, BCLK=GPIO12, WS=GPIO10
+#   - Speaker amplifier:     Enable=GPIO53 (active high)
+#   - ESP32-C6 WiFi:         SDIO (CLK=GPIO18, CMD=GPIO19, D0-D3=GPIO14-17), RESET=GPIO54
+#   - LCD (EK79007, MIPI):   RESET=GPIO33, backlight PWM=GPIO32 (active low)
+#   - Touch (GT911):         I2C 0x5D
+#
+# The microphones and speaker run together on one bus.  ESP-SR removes Ovi's own
+# voice and music from what the microphones hear, so the wake word and "stop"
+# work during playback.
+#
+# Usage:
+#   1. Install ESPHome: pip install esphome
+#   2. Flash: ovi --flash (or: esphome run esphome/waveshare-p4-7b.yaml)
+#   3. Start the server: ovi waveshare-p4-7b-XXXX.local
+
+substitutions:
+  wifi_ssid: !secret wifi_ssid
+  wifi_password: !secret wifi_password
+  api_encryption_key: !secret api_encryption_key
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components:
+      - ovi_voice_assistant
+      - ovi_audio_codec
+      - ovi_audio
+      - ovi_ui
+
+esphome:
+  name: waveshare-p4-7b
+  friendly_name: Waveshare P4 Voice
+  name_add_mac_suffix: true
+  min_version: "2026.12.0"
+  on_boot:
+    priority: -200  # after ovi_ui has set the volume: the DAC starts at 0 dB, which overdrives the amplifier
+    then:
+      - switch.turn_on: speaker_amp
+
+esp32:
+  variant: esp32p4
+  engineering_sample: true  # rev 1.x silicon
+  flash_size: 32MB
+  framework:
+    type: esp-idf
+    version: recommended
+    advanced:
+      execute_from_psram: true
+      enable_idf_experimental_features: true
+
+psram:
+  speed: 200MHz
+
+esp_ldo:
+  - channel: 3  # MIPI DSI PHY
+    voltage: 2.5V
+
+logger:
+  level: DEBUG
+  hardware_uart: UART0
+
+api:
+  id: api_id
+  reboot_timeout: 0s
+  encryption:
+    key: "${api_encryption_key}"
+  actions:
+    - action: show  # any message the server could send, such as {"t":"canvas","ui":{"title":"Hello","body":[{"type":"text","text":"Hi","size":"huge"}]}}
+      variables:
+        message: string
+      then:
+        - lambda: id(ui).show(message);
+
+ota:
+  - platform: esphome
+
+# --- WiFi via ESP32-C6 companion chip (SDIO) ---
+
+esp32_hosted:
+  variant: esp32c6
+  reset_pin: GPIO54
+  cmd_pin: GPIO19
+  clk_pin: GPIO18
+  d0_pin: GPIO14
+  d1_pin: GPIO15
+  d2_pin: GPIO16
+  d3_pin: GPIO17
+
+wifi:
+  # Broadcasts do not reach the board on the first network's WPA2/WPA3 settings,
+  # so it cannot be found by name there; that one is only the way back
+  networks:
+    - ssid: !secret wifi_iot_ssid
+      password: !secret wifi_iot_password
+      priority: 10
+    - ssid: "${wifi_ssid}"
+      password: "${wifi_password}"
+      priority: 0
+  power_save_mode: none
+
+# --- Hardware ---
+
+i2c:
+  - id: internal_i2c
+    sda: GPIO7
+    scl: GPIO8
+    frequency: 400kHz
+
+audio_adc:
+  - platform: es7210
+    id: es7210_adc
+    mic_gain: 21db  # higher clips when Ovi speaks
+    i2c_id: internal_i2c
+    bits_per_sample: 16bit
+    sample_rate: 48000
+
+audio_dac:
+  - platform: es8311
+    id: es8311_dac
+    i2c_id: internal_i2c
+    bits_per_sample: 16bit
+    sample_rate: 48000
+
+ovi_audio:
+  i2c_id: internal_i2c
+  adc: es7210_adc
+  mclk_pin: GPIO13
+  bclk_pin: GPIO12
+  lrclk_pin: GPIO10
+  din_pin: GPIO11
+  dout_pin: GPIO9
+  # MIC1 and MIC2 sit at the ends of the bottom edge.  Remove one to compare a
+  # single microphone against beamforming.
+  microphones:
+    - slot: 0
+      x: 68mm
+    - slot: 2
+      x: -68mm
+  reference_slot: 1  # the speaker signal, wired to the ES7210's third input
+  reference_gain: 6dB  # higher clips when Ovi speaks
+
+microphone:
+  - platform: ovi_audio
+    id: panel_mic
+
+speaker:
+  - platform: ovi_audio
+    id: panel_speaker
+    audio_dac: es8311_dac
+
+# --- Speaker amplifier & mute ---
+
+switch:
+  - platform: gpio
+    id: speaker_amp
+    pin: GPIO53
+    restore_mode: ALWAYS_OFF  # on_boot turns it on
+    internal: true
+
+# --- Display & touch ---
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin:
+      number: GPIO32
+      inverted: true
+
+light:
+  - platform: monochromatic
+    id: back_light
+    name: "Backlight"
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+
+display:
+  - platform: mipi_dsi
+    id: panel
+    model: WAVESHARE-ESP32-P4-WIFI6-TOUCH-LCD-7B
+    auto_clear_enabled: false
+    update_interval: never
+
+touchscreen:
+  - platform: gt911
+    id: panel_touch
+    i2c_id: internal_i2c
+    address: 0x5D
+    display: panel
+    transform:  # the touch panel is mounted the other way up from the display
+      mirror_x: true
+      mirror_y: true
+      swap_xy: false
+
+# --- Screens ---
+
+ovi_ui:
+  id: ui
+  display: panel
+  touchscreen: panel_touch
+  voice_assistant: voice_asst
+  time_id: sntp_time
+  on_change:
+    - lambda: |-
+        if (key == "volume") {
+          id(es8311_dac).set_volume(value / 100.0f);
+        } else if (key == "microphone") {
+          id(panel_mic).set_mute_state(!value);
+        } else if (key == "wake_word") {
+          if (value && id(voice_asst).is_connected()) id(mww).start();
+          if (!value) id(mww).stop();
+        } else if (key == "brightness" || key == "screen") {
+          auto call = id(back_light).make_call();
+          call.set_state(key == "brightness" || value);
+          call.set_brightness(id(ui).get("brightness") / 100.0f);
+          call.set_transition_length(key == "screen" ? 400 : 0);
+          call.perform();
+        }
+
+button:  # screens over the network
+  - platform: template
+    name: "Home"
+    on_press:
+      - lambda: id(ui).go("home");
+  - platform: template
+    name: "Voice"
+    on_press:
+      - lambda: id(ui).go("voice");
+  - platform: template
+    name: "Music"
+    on_press:
+      - lambda: id(ui).go("music");
+  - platform: template
+    name: "Timers"
+    on_press:
+      - lambda: id(ui).go("timers");
+  - platform: template
+    name: "Alarms"
+    on_press:
+      - lambda: id(ui).go("alarms");
+  - platform: template
+    name: "Weather"
+    on_press:
+      - lambda: id(ui).go("weather");
+  - platform: template
+    name: "Stocks"
+    on_press:
+      - lambda: id(ui).go("stocks");
+  - platform: template
+    name: "Settings"
+    on_press:
+      - lambda: id(ui).go("settings");
+
+# --- Wake Word ---
+
+micro_wake_word:
+  id: mww
+  microphone:
+    microphone: panel_mic
+    gain_factor: 4
+  stop_after_detection: false
+  models:
+    - model:
+        type: local
+        path: custom_wake_word/hey_ovi.json
+      id: hey_ovi
+    - model: "https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json"
+      id: stop
+      internal: true
+  on_wake_word_detected:
+    - if:
+        condition:
+          lambda: return id(ui).get("microphone");
+        then:
+          - if:
+              condition:
+                lambda: return wake_word == "stop";
+              then:
+                - lambda: id(voice_asst).request_stop();
+              else:
+                - logger.log:
+                    format: "Wake word detected: %s"
+                    args: ['wake_word.c_str()']
+                - if:
+                    condition:
+                      lambda: return id(voice_asst).is_running();
+                    then:
+                      - lambda: id(voice_asst).interrupt();
+                      - delay: 50ms
+                - lambda: id(voice_asst).request_start(wake_word);
+
+# --- Voice Assistant ---
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: America/New_York  # else it is that of the computer that builds it
+    servers:
+      - 0.pool.ntp.org
+      - 1.pool.ntp.org
+
+ovi_voice_assistant:
+  id: voice_asst
+  transport: wifi
+  codec: lc3
+  time_id: sntp_time
+  microphone:
+    microphone: panel_mic
+    channels: 0
+    gain_factor: 8
+  speaker: panel_speaker
+  micro_wake_word: mww
+  speaker_buffer_size: 65536
+
+  on_client_connected:
+    - logger.log: "Server connected"
+    - if:
+        condition:
+          lambda: return id(ui).get("wake_word");
+        then:
+          - micro_wake_word.start:
+
+  on_client_disconnected:
+    - logger.log: "Server disconnected"
+    - lambda: id(voice_asst).request_stop();
+    - micro_wake_word.stop:
+
+  on_stt_end:
+    - logger.log:
+        format: "Heard: %s"
+        args: ['x.c_str()']
+
+  on_error:
+    - if:
+        condition:
+          lambda: return code != "stt-no-text";
+        then:
+          - logger.log:
+              format: "Voice error: %s — %s"
+              args: ['code.c_str()', 'message.c_str()']

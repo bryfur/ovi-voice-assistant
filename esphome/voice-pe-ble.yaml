@@ -339,7 +339,7 @@ micro_wake_word:
                     condition:
                       lambda: return id(voice_asst).is_running();
                     then:
-                      - lambda: id(voice_asst).request_stop();
+                      - lambda: id(voice_asst).interrupt();
                       - delay: 100ms
                 - if:
                     condition:

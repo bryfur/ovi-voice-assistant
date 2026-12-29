@@ -17,10 +17,12 @@
 
 #include "esphome/core/component.h"
 #include "esphome/core/automation.h"
-#include "esphome/core/ring_buffer.h"
+#include "esphome/components/ring_buffer/ring_buffer.h"
 #include "esphome/components/microphone/microphone_source.h"
 #include "esphome/components/speaker/speaker.h"
 #include "esphome/components/ovi_audio_codec/audio_codec.h"
+
+#include <functional>
 
 #ifdef USE_TIME
 #include "esphome/components/time/real_time_clock.h"
@@ -62,6 +64,12 @@ static const uint8_t EVT_AUDIO_CONFIG  = 0x08;  // bidirectional
 static const uint8_t EVT_MIC_CONFIG    = 0x09;  // bidirectional
 static const uint8_t EVT_WAKE_ABORT    = 0x0A;  // server→device: abort wake (another device won)
 static const uint8_t EVT_SYNC_PLAY     = 0x0B;  // server→device: start playback at NTP timestamp (8B LE ms)
+static const uint8_t EVT_STOP          = 0x0C;  // device→server: the user stopped the reply or the music
+static const uint8_t EVT_UI            = 0x0D;  // both ways: a part of a JSON message for the screen: [1B more follow][text]
+static const uint8_t EVT_PICTURE       = 0x0E;  // server→device: [2B id][2B width][2B height][4B offset][RGB565 pixels]
+
+// First TTS_START payload byte: what the stream carries (absent = speech)
+static const uint8_t STREAM_MUSIC = 1;
 
 // Audio frame type bytes (used in TCP framing and BLE)
 static const uint8_t FRAME_TYPE_MIC_AUDIO     = 0x20;
@@ -87,8 +95,9 @@ static const uint16_t OPUS_NBYTE = 80;  // ~32kbps VBR
 static const uint16_t PCM_SEND_DURATION_MS = 20;
 
 #ifdef USE_OVI_WIFI
-// TCP receive buffer size (enough for length header + max encoded frame + type byte)
-static const size_t TCP_RECV_BUF_SIZE = 2048;
+// Holds the largest frame: 20 ms of raw 48 kHz stereo plus header and type byte.
+// Anything bigger is skipped.  Keep in step with maxFrame in the server's wifi.go.
+static const size_t TCP_RECV_BUF_SIZE = 4096;
 #endif
 
 enum OVIState : uint8_t {
@@ -133,9 +142,20 @@ class OVIVoiceAssistant : public Component {
 
   // Pipeline control
   void request_start(const std::string &wake_word = "");
+  /// The user said stop: end the session or music here and on the server.
   void request_stop();
+  /// End the session locally to make way for a new one (barge-in).
+  void interrupt();
   bool is_running() const { return this->ovi_state_ != OVI_STATE_IDLE; }
   bool is_connected() const { return this->client_connected_; }
+  bool is_listening() const { return this->ovi_state_ == OVI_STATE_START_MICROPHONE || this->ovi_state_ == OVI_STATE_STREAMING_MICROPHONE; }
+  bool is_thinking() const { return this->ovi_state_ == OVI_STATE_STOP_MICROPHONE || this->ovi_state_ == OVI_STATE_AWAITING_RESPONSE; }
+  bool is_speaking() const { return this->ovi_state_ == OVI_STATE_STREAMING_RESPONSE && !this->music_; }
+  /// How loud the microphone or the speaker is now, 0 to 1.
+  float level() const;
+  /// The screen's side of the link: gets EVT_UI and EVT_PICTURE.
+  void set_screen(std::function<void(uint8_t, const uint8_t *, size_t)> screen) { this->screen_ = std::move(screen); }
+  void send_screen(const std::string &json);
 
   // Automation trigger getters
   Trigger<> *get_start_trigger() { return &this->ovi_start_trigger_; }
@@ -144,6 +164,7 @@ class OVIVoiceAssistant : public Component {
   Trigger<> *get_stt_vad_end_trigger() { return &this->ovi_stt_vad_end_trigger_; }
   Trigger<std::string> *get_stt_end_trigger() { return &this->ovi_stt_end_trigger_; }
   Trigger<std::string> *get_tts_start_trigger() { return &this->ovi_tts_start_trigger_; }
+  Trigger<> *get_music_start_trigger() { return &this->ovi_music_start_trigger_; }
   Trigger<> *get_tts_stream_start_trigger() { return &this->ovi_tts_stream_start_trigger_; }
   Trigger<> *get_end_trigger() { return &this->ovi_end_trigger_; }
   Trigger<std::string, std::string> *get_error_trigger() { return &this->ovi_error_trigger_; }
@@ -161,6 +182,8 @@ class OVIVoiceAssistant : public Component {
 
   // Audio receive handler (speaker audio from server)
   void handle_audio_rx_(const uint8_t *data, size_t len);
+  // Moves decoded audio to the speaker as fast as it accepts it; true once empty
+  bool pump_speaker_();
 
   // Mic audio send (reads from ring buffer, encodes, sends via transport)
   void send_mic_audio_();
@@ -171,7 +194,7 @@ class OVIVoiceAssistant : public Component {
   void tcp_accept_();
   void tcp_read_();
   void tcp_disconnect_client_();
-  void process_incoming_(const uint8_t *data, size_t len);
+  void process_frames_();
   void send_frame_(const uint8_t *payload, size_t len);
 #endif
 
@@ -191,8 +214,8 @@ class OVIVoiceAssistant : public Component {
   ovi_audio_codec::AudioDecoder *decoder_{nullptr};
 
   // Ring buffers
-  std::unique_ptr<RingBuffer> mic_ring_buffer_;
-  std::unique_ptr<RingBuffer> spk_ring_buffer_;
+  std::unique_ptr<ring_buffer::RingBuffer> mic_ring_buffer_;
+  std::unique_ptr<ring_buffer::RingBuffer> spk_ring_buffer_;
   uint32_t spk_buffer_size_{DEFAULT_SPK_BUFFER_SIZE};
 
   // Speaker playback state
@@ -200,6 +223,9 @@ class OVIVoiceAssistant : public Component {
   uint8_t spk_channels_{1};
   bool stream_ended_{false};
   bool spk_started_{false};
+  uint8_t spk_chunk_[1024];  // read from the ring buffer, not yet accepted by the speaker
+  size_t spk_chunk_len_{0};
+  size_t spk_chunk_pos_{0};
 
 #ifdef USE_TIME
   // SNTP-synced playback — buffer audio until target timestamp, then start
@@ -216,9 +242,13 @@ class OVIVoiceAssistant : public Component {
   // Both are updated continuously from the mic data callback.
   uint16_t mic_energy_{0};          // fast EMA (~80ms) — recent level including wake word
   uint16_t mic_energy_ambient_{0};  // slow EMA (~1.3s) — ambient noise floor
+  uint16_t speaker_energy_{0};
+  bool music_{false};  // the stream is music, not speech
+  std::function<void(uint8_t, const uint8_t *, size_t)> screen_;
 
   // Ovi state machine
   OVIState ovi_state_{OVI_STATE_IDLE};
+  bool mic_stopping_{false};
 
   // Encoder PCM accumulation buffer
   uint8_t enc_pcm_buf_[MAX_PCM_FRAME_BYTES];
@@ -233,6 +263,7 @@ class OVIVoiceAssistant : public Component {
   // Receive buffer for TCP framing (accumulates partial frames)
   uint8_t recv_buf_[TCP_RECV_BUF_SIZE];
   size_t recv_buf_len_{0};
+  size_t recv_skip_{0};  // bytes of an oversized frame still to discard
 #endif
 
 #ifdef USE_OVI_BLE
@@ -251,6 +282,7 @@ class OVIVoiceAssistant : public Component {
   Trigger<> ovi_stt_vad_end_trigger_;
   Trigger<std::string> ovi_stt_end_trigger_;
   Trigger<std::string> ovi_tts_start_trigger_;
+  Trigger<> ovi_music_start_trigger_;
   Trigger<> ovi_tts_stream_start_trigger_;
   Trigger<> ovi_end_trigger_;
   Trigger<std::string, std::string> ovi_error_trigger_;

@@ -19,7 +19,7 @@ except ImportError:
     HAS_MWW = False
 
 CODEOWNERS = ["@bryanfuria"]
-AUTO_LOAD = ["ovi_audio_codec"]  # NO voice_assistant!
+AUTO_LOAD = ["ovi_audio_codec", "ring_buffer"]  # NO voice_assistant!
 DEPENDENCIES = ["microphone"]
 
 CONF_TIME_ID = "time_id"
@@ -38,6 +38,7 @@ CONF_ON_STT_VAD_END = "on_stt_vad_end"
 CONF_ON_STT_END = "on_stt_end"
 CONF_ON_TTS_START = "on_tts_start"
 CONF_ON_TTS_STREAM_START = "on_tts_stream_start"
+CONF_ON_MUSIC_START = "on_music_start"
 CONF_ON_END = "on_end"
 CONF_ON_ERROR = "on_error"
 CONF_ON_CLIENT_CONNECTED = "on_client_connected"
@@ -85,6 +86,7 @@ _SCHEMA_FIELDS = {
     cv.Optional(CONF_ON_STT_END): automation.validate_automation(single=True),
     cv.Optional(CONF_ON_TTS_START): automation.validate_automation(single=True),
     cv.Optional(CONF_ON_TTS_STREAM_START): automation.validate_automation(single=True),
+    cv.Optional(CONF_ON_MUSIC_START): automation.validate_automation(single=True),
     cv.Optional(CONF_ON_END): automation.validate_automation(single=True),
     cv.Optional(CONF_ON_ERROR): automation.validate_automation(single=True),
     cv.Optional(CONF_ON_CLIENT_CONNECTED): automation.validate_automation(single=True),
@@ -159,6 +161,7 @@ async def to_code(config):
         (CONF_ON_STT_VAD_START, "get_stt_vad_start_trigger"),
         (CONF_ON_STT_VAD_END, "get_stt_vad_end_trigger"),
         (CONF_ON_TTS_STREAM_START, "get_tts_stream_start_trigger"),
+        (CONF_ON_MUSIC_START, "get_music_start_trigger"),
         (CONF_ON_END, "get_end_trigger"),
         (CONF_ON_CLIENT_CONNECTED, "get_client_connected_trigger"),
         (CONF_ON_CLIENT_DISCONNECTED, "get_client_disconnected_trigger"),
